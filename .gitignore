@@ -1,0 +1,5 @@
+# Made by build.ps1
+*.exe
+
+# Working files
+*.pkl
