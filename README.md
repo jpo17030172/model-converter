@@ -36,6 +36,8 @@ A free Windows app that finds the 3D models in games you have installed, shows t
 
 You need your own installed copy of a game. No game models are included here.
 
+This is an ongoing project, so games will be added in future releases.
+
 ## What you need
 
 - Windows 10 or 11, 64-bit
