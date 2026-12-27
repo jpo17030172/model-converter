@@ -1,0 +1,54 @@
+{
+  "donateUrl": "https://paypal.me/convertme369",
+
+  "requirements": [
+    {
+      "name": "Blender",
+      "why": "Reads, edits and exports the 3D models.",
+      "wingetId": "BlenderFoundation.Blender",
+      "program": "blender.exe",
+      "website": "https://www.blender.org/download/",
+      "detect": [
+        "%ProgramFiles%\\Blender Foundation\\Blender*\\blender.exe",
+        "%ProgramFiles(x86)%\\Steam\\steamapps\\common\\Blender\\blender.exe"
+      ]
+    }
+  ],
+
+  "games": [
+    { "id": "war-thunder", "name": "War Thunder", "format": ".grp", "scene": "tanks", "color": "#7A8450",
+      "folders": ["%ProgramFiles(x86)%\\Steam\\steamapps\\common\\War Thunder", "%LOCALAPPDATA%\\WarThunder"] },
+    { "id": "assetto-corsa", "name": "Assetto Corsa", "format": ".kn5", "scene": "race", "color": "#C04A3C",
+      "folders": ["%ProgramFiles(x86)%\\Steam\\steamapps\\common\\assettocorsa"] },
+    { "id": "forza-horizon-5", "name": "Forza Horizon 5", "format": ".zip", "scene": "highway", "color": "#E0568C",
+      "folders": ["%ProgramFiles(x86)%\\Steam\\steamapps\\common\\ForzaHorizon5"] },
+    { "id": "forza-motorsport", "name": "Forza Motorsport", "format": ".zip", "scene": "pits", "color": "#3C6FC4",
+      "folders": ["%ProgramFiles(x86)%\\Steam\\steamapps\\common\\Forza Motorsport"] },
+    { "id": "battlefield-1", "name": "Battlefield 1", "format": ".cas", "scene": "ruins", "color": "#B0703A",
+      "folders": ["%ProgramFiles(x86)%\\Steam\\steamapps\\common\\Battlefield 1"] },
+    { "id": "battlefield-6", "name": "Battlefield 6", "format": ".cas", "scene": "ruins", "color": "#C8582E",
+        "folders": ["%ProgramFiles(x86)%\\Steam\\steamapps\\common\\Battlefield 6"] },
+    { "id": "battlefield-2042", "name": "Battlefield 2042", "format": ".cas", "scene": "ruins", "color": "#2FA39A",
+      "folders": ["%ProgramFiles(x86)%\\Steam\\steamapps\\common\\Battlefield 2042"] },
+    { "id": "battlefield-v", "name": "Battlefield V", "format": ".cas", "scene": "ruins", "color": "#B5793A",
+      "folders": ["%ProgramFiles(x86)%\\Steam\\steamapps\\common\\Battlefield V"] },
+    { "id": "star-wars-battlefront-2", "name": "Star Wars Battlefront II", "format": ".cas", "scene": "outpost", "color": "#C99A54",
+      "folders": ["%ProgramFiles(x86)%\\Steam\\steamapps\\common\\STAR WARS Battlefront II"] },
+    { "id": "cyberpunk-2077", "name": "Cyberpunk 2077", "format": ".archive", "scene": "neon", "color": "#E3C515",
+      "folders": ["%ProgramFiles(x86)%\\Steam\\steamapps\\common\\Cyberpunk 2077"] },
+    { "id": "resident-evil-2", "name": "Resident Evil 2", "format": ".pak", "scene": "mansion", "color": "#8C3B40",
+      "folders": ["%ProgramFiles(x86)%\\Steam\\steamapps\\common\\RESIDENT EVIL 2  BIOHAZARD RE2"] },
+    { "id": "resident-evil-3", "name": "Resident Evil 3", "format": ".pak", "scene": "ruins", "color": "#6E5A7E",
+      "folders": ["%ProgramFiles(x86)%\\Steam\\steamapps\\common\\RE3"] },
+    { "id": "resident-evil-4", "name": "Resident Evil 4 (expansion only)", "format": ".pak", "scene": "mountains", "color": "#7A6B4A",
+      "folders": ["%ProgramFiles(x86)%\\Steam\\steamapps\\common\\RESIDENT EVIL 4  BIOHAZARD RE4"] },
+    { "id": "transport-fever-2", "name": "Transport Fever 2", "format": ".mdl", "scene": "railway", "color": "#3F7FA8",
+      "folders": ["%ProgramFiles(x86)%\\Steam\\steamapps\\common\\Transport Fever 2"] },
+    { "id": "empire-total-war", "name": "Empire: Total War", "format": ".pack", "scene": "fleet", "color": "#A8434A",
+      "folders": ["%ProgramFiles(x86)%\\Steam\\steamapps\\common\\Empire Total War"] },
+    { "id": "napoleon-total-war", "name": "Napoleon: Total War", "format": ".pack", "scene": "army", "color": "#4A62A8",
+      "folders": ["%ProgramFiles(x86)%\\Steam\\steamapps\\common\\Napoleon Total War"] },
+    { "id": "minecraft", "name": "Minecraft", "format": ".json", "scene": "blocks", "color": "#5E9A4B",
+      "folders": ["%APPDATA%\\.minecraft"] }
+  ]
+}
