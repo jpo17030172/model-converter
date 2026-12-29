@@ -20,7 +20,7 @@ namespace ModelConverter
     {
         readonly Config config;
         readonly State state;
-        readonly string statePath, logPath, configPath, imageFolder;
+        readonly string statePath, logPath, imageFolder;
         readonly Window window;
         readonly Dictionary<Requirement, TextBlock> requirementLabels = new Dictionary<Requirement, TextBlock>();
 
@@ -44,7 +44,7 @@ namespace ModelConverter
                 return;
             }
             var application = new Application { Resources = (ResourceDictionary)LoadXaml("Styles.xaml") };
-            var app = new App(config, configPath, data, Path.Combine(home, "images"));
+            var app = new App(config, data, Path.Combine(home, "images"));
             application.Run(app.window);
         }
 
@@ -61,10 +61,9 @@ namespace ModelConverter
             return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
         }
 
-        App(Config config, string configPath, string data, string imageFolder)
+        App(Config config, string data, string imageFolder)
         {
             this.config = config;
-            this.configPath = configPath;
             this.imageFolder = imageFolder;
             statePath = Path.Combine(data, "state.json");
             logPath = Path.Combine(data, "install.log");
@@ -234,11 +233,12 @@ namespace ModelConverter
             return card;
         }
 
+        // Built in on purpose: nothing in config.json or any other file can change where donations go.
+        const string DonateLink = "https://paypal.me/convertme369";
+
         void Donate()
         {
-            var link = config.DonateLink();
-            if (link != null) Open(window, link.AbsoluteUri);
-            else MessageBox.Show(window, "Donations aren't set up yet.\n\nAdd a PayPal link as \"donateUrl\" in:\n" + configPath, "Donate with PayPal");
+            Open(window, DonateLink);
         }
 
         // ---- Folders ----

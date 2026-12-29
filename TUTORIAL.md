@@ -32,6 +32,28 @@ The game's models are then listed. A big game can take a little while.
 
 In Cyberpunk 2077, look in **Whole models** for complete people, cars and weapons. The other folders have single pieces.
 
+In Hogwarts Legacy, look in **Whole characters** and **Whole outfits** for complete people and clothes.
+
+In Firefighting Simulator - Ignite, look in **FFX/Vehicles/PV** for the fire trucks. They come in pieces, such as body, cabin and wheels, because the game puts them together itself. The firefighters and their gear are in **FFX/Character**, and the everyday cars are in **FFX/Vehicles/NPV**.
+
+In Ghost Recon Breakpoint, look in **Vehicles** for whole cars, trucks, helicopters and planes, and in **Drones** for the drones. Weapons and characters come in pieces, such as barrel, receiver and stock, or head, top and trousers, because the game puts them together itself. All pieces of one weapon are in one folder.
+
+In F1 25, look in **Cars** for whole F1 and F2 cars on their tyres, and in **People/Drivers** for the drivers in race suit and helmet. Teams keep the names the game uses in its files: **lotus** is Alpine, **force_india** is Aston Martin and **toro_rosso** is Racing Bulls. The drivers' faces are in **People/Heads**. Tracks come in pieces, such as buildings, barriers and sponsor boards.
+
+In GRID (2019), look in **Cars** for whole cars, sorted by maker. Each car is there without race paint, once for each of its liveries, and once as **interior**, the detailed inside that the game shows from the driver's seat. The spectators in **People/Crowd** wear grey clothes, because the game gives them their colours as it runs. Tracks come in pieces, such as buildings, trees and barriers.
+
+In the Batman: Arkham games, look in **Characters and vehicles** for people, gadgets and the Batmobile, and in **Scenery and objects** for buildings, statues and signs. Some characters come in pieces, such as head, body and cape, because the game puts them together itself. In Arkham Knight, search for **Batmobile_V2** to find the Batmobile. Its body has one plain colour, because the game paints it as it runs.
+
+In RoboCop: Rogue City, look in **Characters** for RoboCop and ED-209, and in **Vehicles** for the cars.
+
+In Call of Duty: Modern Warfare II, look in **Complete guns** for whole weapons and in **Characters/Complete** for whole operators. **Weapon parts** has every barrel, stock and sight on its own. Names are the game's own code names, such as **mike4** for the M4 and **akilo** for the AK. A few parts have one plain colour, and most pictures are 256 pixels wide, because the game fetches larger ones from the internet while you play.
+
+In Call of Duty: WWII, look in **Weapons/As you hold them** for whole guns, such as **vm_usa_m1garand_base**, in **Vehicles** for tanks, trucks and planes, and in **Characters** for people. The game keeps heads and bodies apart, so they are separate models. **Things** has everything else, by mission. The first time you open this game, the list takes about 20 seconds. After that it takes a second or two.
+
+In Lawn Mowing Simulator, look in **Machines** for the mowers and strimmers, and in **Vehicles**, **People** and **Plants**. **Maps** has houses, castle walls, dinosaurs, benches and other things, by the map they stand in. Things that stand in three or more maps are in **In several maps**. The Toro Groundsmaster 3300 is there three times, once with each of its cutting decks.
+
+In Bus Simulator 21, look in **Buses**. In Tram Simulator Urban Transit, look in **TramBase**. In Police Simulator Patrol Officers, look in **Art/Vehicles** for the cars.
+
 ## 4. Look at it in 3D
 
 | To | Mouse | Keyboard (click the 3D view first) |

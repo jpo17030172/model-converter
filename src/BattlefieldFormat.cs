@@ -172,7 +172,7 @@ namespace ModelConverter
             return all.ToArray();
         }
 
-        static void Lz4(byte[] d, int p, int count, byte[] to)
+        internal static void Lz4(byte[] d, int p, int count, byte[] to)
         {
             int end = p + count, o = 0;
             while (p < end)

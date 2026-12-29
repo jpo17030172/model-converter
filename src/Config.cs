@@ -8,7 +8,6 @@ namespace ModelConverter
     // Mirrors config.json, which sits next to the .exe.
     public class Config
     {
-        public string donateUrl { get; set; }
         public string wingetPath { get; set; }   // optional override, used for testing
         public List<Requirement> requirements { get; set; }
         public List<Game> games { get; set; }
@@ -23,16 +22,6 @@ namespace ModelConverter
                 if (string.IsNullOrEmpty(g.id) || string.IsNullOrEmpty(g.name))
                     throw new InvalidDataException("Every game needs an id and a name.");
             return config;
-        }
-
-        // Only ever open real PayPal pages from the donate button.
-        public Uri DonateLink()
-        {
-            Uri uri;
-            if (!Uri.TryCreate((donateUrl ?? "").Trim(), UriKind.Absolute, out uri) || uri.Scheme != Uri.UriSchemeHttps) return null;
-            string host = uri.Host.ToLowerInvariant();
-            bool paypal = host == "paypal.com" || host.EndsWith(".paypal.com") || host == "paypal.me" || host == "www.paypal.me";
-            return paypal ? uri : null;
         }
     }
 

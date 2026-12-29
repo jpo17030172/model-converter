@@ -122,6 +122,14 @@ namespace ModelConverter
         readonly Battlefield battlefield = new Battlefield();
         Battlefield6 battlefield6;   // only when that is the game
         readonly Cyberpunk cyberpunk = new Cyberpunk();
+        readonly Unreal unreal = new Unreal();
+        readonly Forge forge = new Forge();
+        readonly Ego ego = new Ego();
+        readonly Arkham arkham = new Arkham();
+        readonly CallOfDuty callOfDuty = new CallOfDuty();
+        CallOfDutyWw2 callOfDutyWw2;   // only when that is the game
+        Unity unity;   // only when that is the game
+        bool engine;   // the .pak files are from the Unreal engine
         readonly CancellationTokenSource closed = new CancellationTokenSource();
         public readonly List<ModelEntry> Models = new List<ModelEntry>();
         public readonly SortedDictionary<string, int> UnreadArchives = new SortedDictionary<string, int>();
@@ -145,16 +153,56 @@ namespace ModelConverter
                 SortModels();
                 return;
             }
-            if (game.format == ".pak")
+            if (game.format == ".pak" && Unreal.Paks(root) == null)
             {
                 Models.AddRange(residentEvil.Scan(root, sources, cancel));
                 if (residentEvil.Locked > 0) UnreadArchives["encrypted .pak"] = residentEvil.Locked;
                 SortModels();
                 return;
             }
+            if (game.format == ".assets")
+            {
+                unity = new Unity();
+                Models.AddRange(unity.Scan(root, sources, cancel));
+                SortModels();
+                return;
+            }
             if (game.format == ".archive")
             {
                 Models.AddRange(cyberpunk.Scan(root, sources, cancel));
+                SortModels();
+                return;
+            }
+            if (game.format == ".forge")
+            {
+                Models.AddRange(forge.Scan(root, sources, cancel, closed.Token));
+                SortModels();
+                return;
+            }
+            if (game.format == ".erp")
+            {
+                Models.AddRange(ego.Scan(root, sources, cancel));
+                SortModels();
+                return;
+            }
+            if (game.format == ".upk")
+            {
+                Models.AddRange(arkham.Scan(root, sources, cancel));
+                SortModels();
+                return;
+            }
+            if (game.format == ".ff")
+            {
+                if (CallOfDutyWw2.IsHere(root)) callOfDutyWw2 = new CallOfDutyWw2();
+                Models.AddRange(callOfDutyWw2 != null ? callOfDutyWw2.Scan(root, sources, cancel) : callOfDuty.Scan(root, sources, cancel));
+                SortModels();
+                return;
+            }
+            if (game.format == ".utoc" || game.format == ".pak")
+            {
+                Models.AddRange(unreal.Scan(root, sources, cancel));
+                if (unreal.Locked > 0) UnreadArchives["encrypted " + game.format] = unreal.Locked;
+                engine = true;
                 SortModels();
                 return;
             }
@@ -281,6 +329,7 @@ namespace ModelConverter
 
         public ModelData Load(ModelEntry entry)
         {
+            if (unity != null) return unity.Load(entry);
             switch (entry.File.Extension)
             {
                 case ".obj": return ObjFormat.Read(entry.File, this);
@@ -290,13 +339,20 @@ namespace ModelConverter
                 case ".zip": return forza.Load(entry);
                 case ".mdl": return transportFever.Load(entry);
                 case ".pack": return totalWar.Load(entry);
-                case ".pak": return residentEvil.Load(entry);
+                case ".pak": return engine ? unreal.Load(entry) : residentEvil.Load(entry);
                 case ".archive": return cyberpunk.Load(entry);
+                case ".forge": return forge.Load(entry);
+                case ".erp": return ego.Load(entry);
+                case ".upk":
+                case ".umap":
+                case ".u": return arkham.Load(entry);
+                case ".ff": return callOfDutyWw2 != null ? callOfDutyWw2.Load(entry) : callOfDuty.Load(entry);
+                case ".utoc": return unreal.Load(entry);
                 case ".cas": return battlefield6 != null ? battlefield6.Load(entry) : battlefield.Load(entry);
                 default: throw new ModelException("Model Converter can't open " + entry.File.Extension + " models yet.");
             }
         }
 
-        public void Dispose() { closed.Cancel(); foreach (var s in sources) s.Dispose(); }
+        public void Dispose() { closed.Cancel(); foreach (var s in sources) s.Dispose(); if (unity != null) unity.Dispose(); }
     }
 }

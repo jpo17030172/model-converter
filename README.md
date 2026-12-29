@@ -21,16 +21,29 @@ A free Windows app that finds the 3D models in games you have installed, shows t
 | Game | Notes |
 | --- | --- |
 | Assetto Corsa | |
+| Batman: Arkham Asylum, City, Origins and Knight | Some characters come in pieces, such as head, body and cape |
 | Battlefield 1, V, 6 and 2042 | |
+| Bus Simulator 21 | |
+| Call of Duty: Modern Warfare II | Guns, gun parts, operators and charms. Not the maps, the campaign or weapon skins. Most pictures are small, because the game fetches larger ones from the internet |
+| Call of Duty: WWII | Guns, vehicles, soldiers, civilians and props of the campaign. Not the ground and walls of the missions. The first opening takes longer, because the app has to search the game's files |
 | Cyberpunk 2077 | Includes Phantom Liberty |
 | Empire: Total War | |
+| F1 25 | Tracks come in pieces |
+| Firefighting Simulator - Ignite | Needs another installed Steam game that comes with the Oodle unpacker, such as Cyberpunk 2077 |
 | Forza Horizon 5 | |
 | Forza Motorsport | |
+| Ghost Recon Breakpoint | Weapons and characters come in pieces |
+| GRID (2019) | Tracks come in pieces |
+| Hogwarts Legacy | Needs another installed Steam game that comes with the Oodle unpacker, such as Cyberpunk 2077 |
+| Lawn Mowing Simulator | Mowers, vehicles, people, houses, plants and props. Not the ground of the maps |
 | Minecraft | Java Edition |
 | Napoleon: Total War | |
+| Police Simulator Patrol Officers | |
 | Resident Evil 2 and 3 | |
 | Resident Evil 4 | Expansion files only |
+| RoboCop: Rogue City | Needs another installed Steam game that comes with the Oodle unpacker, such as Cyberpunk 2077 |
 | Star Wars Battlefront II | |
+| Tram Simulator Urban Transit | |
 | Transport Fever 2 | |
 | War Thunder | |
 
