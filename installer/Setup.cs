@@ -14,7 +14,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Model Converter Setup")]
 [assembly: AssemblyProduct("Model Converter")]
-[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
 
 namespace ModelConverter
 {
@@ -111,7 +111,7 @@ namespace ModelConverter
             using (var entry = Registry.CurrentUser.CreateSubKey(Uninstalls + key))
             {
                 entry.SetValue("DisplayName", Name);
-                entry.SetValue("DisplayVersion", "1.1");
+                entry.SetValue("DisplayVersion", "1.2");
                 entry.SetValue("DisplayIcon", program);
                 entry.SetValue("InstallLocation", folder);
                 entry.SetValue("UninstallString", Quoted(uninstaller));

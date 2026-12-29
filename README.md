@@ -2,7 +2,7 @@
 
 A free Windows app that finds the 3D models in games you have installed, shows them in 3D, and exports them as **OBJ** or **Blender (.blend)** files.
 
-[**Download the installer**](../../releases/latest) · [**How to use it**](TUTORIAL.md) · [Donate with PayPal](https://paypal.me/convertme369)
+[**Download the installer**](../../releases/latest) · [**How to use it**](TUTORIAL.md)
 
 ![The welcome screen, with a search box and a picture for each game](docs/welcome.png)
 

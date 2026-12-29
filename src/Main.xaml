@@ -23,15 +23,10 @@
 
     <!-- Welcome -->
     <DockPanel x:Name="WelcomeView" Visibility="Collapsed">
-      <Grid DockPanel.Dock="Top" Margin="42,32,42,16">
-        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-        <StackPanel>
-          <TextBlock Text="Welcome to Model Converter" FontSize="32" FontWeight="SemiBold" TextWrapping="Wrap"/>
-          <TextBlock Text="Which game's models do you want to convert?" FontSize="17" Foreground="{StaticResource Muted}" Margin="0,4,0,0" TextWrapping="Wrap"/>
-        </StackPanel>
-        <Button x:Name="DonateButton" Grid.Column="1" Style="{StaticResource Btn}" Background="#FFC439" BorderBrush="#E0A81F"
-                Content="Donate with PayPal" VerticalAlignment="Top" Margin="24,4,0,0"/>
-      </Grid>
+      <StackPanel DockPanel.Dock="Top" Margin="42,32,42,16">
+        <TextBlock Text="Welcome to Model Converter" FontSize="32" FontWeight="SemiBold" TextWrapping="Wrap"/>
+        <TextBlock Text="Which game's models do you want to convert?" FontSize="17" Foreground="{StaticResource Muted}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+      </StackPanel>
       <Border x:Name="MissingBar" DockPanel.Dock="Top" Margin="42,0,42,12" Padding="16,10" Background="#F7E6C4" CornerRadius="6" Visibility="Collapsed">
         <DockPanel>
           <Button x:Name="InstallMissingButton" DockPanel.Dock="Right" Style="{StaticResource Btn}" Content="Install now" Padding="14,6"/>

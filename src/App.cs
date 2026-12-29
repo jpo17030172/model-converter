@@ -76,7 +76,6 @@ namespace ModelConverter
             Get<TextBox>("GameSearch").TextChanged += (s, e) => FilterGames();
             foreach (var r in config.requirements) Get<Panel>("RequirementList").Children.Add(RequirementRow(r));
 
-            OnClick("DonateButton", Donate);
             OnClick("InstallMissingButton", RunSetup);
             OnClick("RetryButton", RunSetup);
             OnClick("WebsiteButton", () => Open(window, failed.website));
@@ -231,14 +230,6 @@ namespace ModelConverter
             AutomationProperties.SetName(card, g.name);
             card.Click += (s, e) => { var folder = PickDestination(window, g); if (folder != null) new Browser(this, g, folder); };
             return card;
-        }
-
-        // Built in on purpose: nothing in config.json or any other file can change where donations go.
-        const string DonateLink = "https://paypal.me/convertme369";
-
-        void Donate()
-        {
-            Open(window, DonateLink);
         }
 
         // ---- Folders ----
