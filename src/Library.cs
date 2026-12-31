@@ -128,11 +128,20 @@ namespace ModelConverter
         readonly Arkham arkham = new Arkham();
         readonly CallOfDuty callOfDuty = new CallOfDuty();
         CallOfDutyWw2 callOfDutyWw2;   // only when that is the game
+        Arma arma;   // only when that is the game
         Unity unity;   // only when that is the game
+        Unity4 unity4;   // only when that is the game
+        RailWorks railWorks;   // only when that is the game
+        Trainz trainz;         // the same
+        WorldOfTanks worldOfTanks;   // the same
+        IsleOfMan isleOfMan;   // the same
         bool engine;   // the .pak files are from the Unreal engine
+        bool trainSimWorld;
         readonly CancellationTokenSource closed = new CancellationTokenSource();
         public readonly List<ModelEntry> Models = new List<ModelEntry>();
         public readonly SortedDictionary<string, int> UnreadArchives = new SortedDictionary<string, int>();
+
+        public int ProtectedModels;   // left out, because their makers locked them
 
         public static bool IsUseful(string path) { return Support.Contains(System.IO.Path.GetExtension(path).ToLowerInvariant()); }
 
@@ -153,10 +162,18 @@ namespace ModelConverter
                 SortModels();
                 return;
             }
-            if (game.format == ".pak" && Unreal.Paks(root) == null)
+            trainSimWorld = game.id == "train-sim-world-7" || game.id == "train-sim-world-6";
+            if (game.format == ".pak" && !trainSimWorld && Unreal.Paks(root) == null)
             {
                 Models.AddRange(residentEvil.Scan(root, sources, cancel));
                 if (residentEvil.Locked > 0) UnreadArchives["encrypted .pak"] = residentEvil.Locked;
+                SortModels();
+                return;
+            }
+            if (game.format == ".assets" && Unity4.Is(root))
+            {
+                unity4 = new Unity4();
+                Models.AddRange(unity4.Scan(root, sources, cancel));
                 SortModels();
                 return;
             }
@@ -164,6 +181,42 @@ namespace ModelConverter
             {
                 unity = new Unity();
                 Models.AddRange(unity.Scan(root, sources, cancel));
+                SortModels();
+                return;
+            }
+            if (game.format == ".geopcdx")
+            {
+                railWorks = new RailWorks();
+                Models.AddRange(railWorks.Scan(root, sources, cancel));
+                ProtectedModels = railWorks.Locked;
+                SortModels();
+                return;
+            }
+            if (game.format == ".tzarc" || game.format == ".ja")
+            {
+                trainz = new Trainz();
+                Models.AddRange(trainz.Scan(root, sources, cancel)); ProtectedModels = trainz.Locked;
+                SortModels();
+                return;
+            }
+            if (game.format == ".pkg" && IsleOfMan.Is(root))
+            {
+                isleOfMan = new IsleOfMan();
+                Models.AddRange(isleOfMan.Scan(root, sources, cancel));
+                SortModels();
+                return;
+            }
+            if (game.format == ".pkg")
+            {
+                worldOfTanks = new WorldOfTanks();
+                Models.AddRange(worldOfTanks.Scan(root, sources, cancel));
+                SortModels();
+                return;
+            }
+            if (game.format == ".pbo")
+            {
+                arma = new Arma();
+                Models.AddRange(arma.Scan(root, sources, cancel));
                 SortModels();
                 return;
             }
@@ -200,7 +253,7 @@ namespace ModelConverter
             }
             if (game.format == ".utoc" || game.format == ".pak")
             {
-                Models.AddRange(unreal.Scan(root, sources, cancel));
+                Models.AddRange(unreal.Scan(root, sources, cancel, trainSimWorld ? TrainSimWorldFormat.PakFiles(root) : null));
                 if (unreal.Locked > 0) UnreadArchives["encrypted " + game.format] = unreal.Locked;
                 engine = true;
                 SortModels();
@@ -327,9 +380,15 @@ namespace ModelConverter
             return near.Source.Files.TryGetValue(string.Join("/", parts), out found) ? found : null;
         }
 
-        public ModelData Load(ModelEntry entry)
+        public ModelData Load(ModelEntry entry, bool forExport = false)
         {
             if (unity != null) return unity.Load(entry);
+            if (unity4 != null) return unity4.Load(entry);
+            if (arma != null) return arma.Load(entry);
+            if (railWorks != null) return railWorks.Load(entry);
+            if (trainz != null) return trainz.Load(entry);
+            if (worldOfTanks != null) return worldOfTanks.Load(entry);
+            if (isleOfMan != null) return isleOfMan.Load(entry);
             switch (entry.File.Extension)
             {
                 case ".obj": return ObjFormat.Read(entry.File, this);
@@ -339,7 +398,7 @@ namespace ModelConverter
                 case ".zip": return forza.Load(entry);
                 case ".mdl": return transportFever.Load(entry);
                 case ".pack": return totalWar.Load(entry);
-                case ".pak": return engine ? unreal.Load(entry) : residentEvil.Load(entry);
+                case ".pak": return engine ? unreal.Load(entry, trainSimWorld && forExport) : residentEvil.Load(entry);
                 case ".archive": return cyberpunk.Load(entry);
                 case ".forge": return forge.Load(entry);
                 case ".erp": return ego.Load(entry);
@@ -353,6 +412,6 @@ namespace ModelConverter
             }
         }
 
-        public void Dispose() { closed.Cancel(); foreach (var s in sources) s.Dispose(); if (unity != null) unity.Dispose(); }
+        public void Dispose() { closed.Cancel(); foreach (var s in sources) s.Dispose(); if (unity != null) unity.Dispose(); if (unity4 != null) unity4.Dispose(); }
     }
 }

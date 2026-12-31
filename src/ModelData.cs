@@ -14,6 +14,7 @@ namespace ModelConverter
     {
         public readonly List<Part> Parts = new List<Part>();
         public int Missing;   // pieces left out because their files are damaged
+        public int MissingTextures;   // texture references that could not be decoded during export
 
         public Part PartFor(string material, Func<Part> create)
         {
@@ -44,11 +45,18 @@ namespace ModelConverter
     }
 
     // All the faces that share one material.
+    public class MaterialTexture
+    {
+        public string Role, Name;
+        public BitmapSource Image;
+    }
+
     public class Part
     {
         public string Material;
         public BitmapSource Image;   // null: plain colour
-        public string ImageName;     // for exported files, when it isn't the material's name; the same name means the same picture
+        public string ImageName;     // descriptive source name; the exporter also fingerprints the actual image contents
+        public readonly List<MaterialTexture> TextureMaps = new List<MaterialTexture>();
         public bool Transparent;
         public Color Color = Color.FromRgb(0xC9, 0xCF, 0xCA);
         public readonly List<Point3D> Points = new List<Point3D>();

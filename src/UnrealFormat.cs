@@ -27,12 +27,14 @@ namespace ModelConverter
         {
             public string File;     // where the data is: the .ucas or the .pak
             public byte[] Entries;  // only in a .pak: where each file is, packed together
+            public string[] PakMethods;
             public ulong[] Ids;
             public byte[] Kinds;
             public long[] At, Size;
             public int BlockSize;
             public bool New;        // from Unreal Engine 5
             public bool Late;       // from 5.4
+            public bool Latest;     // from 5.6
             public long[] BlockAt;
             public int[] Packed, Unpacked;
             public byte[] Method;
@@ -59,13 +61,13 @@ namespace ModelConverter
             if (!Magic.SequenceEqual(d.Take(16))) return null;
             int version = d[16], flags = d[80];
             if ((flags & 2) != 0) { Locked++; return null; }
-            if (version != 3 && version != 5 && version != 6) return null;
+            if (version != 3 && version != 5 && version != 6 && version != 8) return null;
             Func<int, int> num = p => BitConverter.ToInt32(d, p);
             int head = num(20), count = num(24), blocks = num(28), methods = num(36), nameSize = num(40), listSize = num(48);
             if (count < 0 || blocks < 0 || head + 22L * count + 12L * blocks + (long)methods * nameSize > d.Length || num(32) != 12 || num(52) > 1) throw new InvalidDataException();
             var c = new Container
             {
-                File = Path.ChangeExtension(file, ".ucas"), Ids = new ulong[count], Kinds = new byte[count], At = new long[count], Size = new long[count], BlockSize = num(44), New = version >= 5, Late = version >= 6,
+                File = Path.ChangeExtension(file, ".ucas"), Ids = new ulong[count], Kinds = new byte[count], At = new long[count], Size = new long[count], BlockSize = num(44), New = version >= 5, Late = version >= 6, Latest = version >= 8,
                 BlockAt = new long[blocks], Packed = new int[blocks], Unpacked = new int[blocks], Method = new byte[blocks]
             };
             if (c.BlockSize < 1) throw new InvalidDataException();
@@ -185,7 +187,8 @@ namespace ModelConverter
                     return WarThunder.ReadBytes(stream, (int)size);
                 };
                 var r = new Reader(part(BitConverter.ToInt64(end, 25), BitConverter.ToInt64(end, 33)), 0, null);
-                var c = new Container { File = file };
+                var c = new Container { File = file, PakMethods = Enumerable.Range(0, 5)
+                    .Select(i => Encoding.ASCII.GetString(end, 61 + 32 * i, 32).TrimEnd('\0')).ToArray() };
                 string mount = r.Text();
                 r.Skip(4 + 8);
                 if (r.Flag()) r.Skip(36);
@@ -206,27 +209,10 @@ namespace ModelConverter
             }
         }
 
-        static void Entry(Container c, int index, out long at, out long size)
-        {
-            uint flags = BitConverter.ToUInt32(c.Entries, index);
-            if ((flags >> 22 & 1) != 0 || (flags >> 23 & 63) != 0) throw new InvalidDataException();   // locked or packed, which none of these games do
-            index += 4 + ((flags & 63) == 63 ? 4 : 0);
-            bool small = flags >> 31 != 0;
-            at = small ? BitConverter.ToUInt32(c.Entries, index) : BitConverter.ToInt64(c.Entries, index);
-            index += small ? 4 : 8;
-            size = (flags >> 30 & 1) != 0 ? BitConverter.ToUInt32(c.Entries, index) : BitConverter.ToInt64(c.Entries, index);
-            at += 53;   // the same is said again before the file itself
-        }
-
         static byte[] Read(Stream stream, Place place, long from = 0, long count = -1)
         {
             if (place.Container.Entries == null) return Read(stream, place.Container, place.Index, from, count < 0 ? place.Container.Size[place.Index] - from : count);
-            long at, size;
-            Entry(place.Container, place.Index, out at, out size);
-            if (count < 0) count = size - from;
-            if (from < 0 || count < 0 || from + count > size || count > 1 << 30) throw new InvalidDataException();
-            stream.Position = at + from;
-            return WarThunder.ReadBytes(stream, (int)count);
+            return ReadPak(stream, place.Container, place.Index, from, count);
         }
 
         // ---- Packages ----
@@ -272,9 +258,11 @@ namespace ModelConverter
             public ulong[] Imports, Needs;
             public Thing[] Things;
             public string[] Homes;     // only from a .pak: the package that each import is in
+            public string[] Places;    // the same, for those from Unreal Engine 5
             public long BulkAt;
             public bool New;           // from Unreal Engine 5
             public bool Late;          // from 5.4
+            public bool Latest;        // from 5.6
             public Bulk[] Bulks;
             public ulong[] Hashes;
         }
@@ -309,7 +297,10 @@ namespace ModelConverter
         static Package ParseOld(string path, byte[] d, byte[] more)
         {
             var r = new Reader(d, 0, null);
-            if (r.Int() != unchecked((int)0x9E2A83C1) || r.Int() != -7) throw new InvalidDataException();
+            if (r.Int() != unchecked((int)0x9E2A83C1)) throw new InvalidDataException();
+            int version = r.Int();
+            if (version == -8) return ParsePlain5(path, d, more);
+            if (version != -7) throw new InvalidDataException();
             r.Skip(12);
             r.Skip(20L * r.Int());
             r.Int(); r.Text();
@@ -375,7 +366,7 @@ namespace ModelConverter
             if (known.TryGetValue(path, out package)) return package;
             var d = Read(path);
             if (d == null) return null;
-            package = files[path].Container.Entries != null ? ParseOld(path, d, Read(Beside(path))) : files[path].Container.New ? Parse5(path, d, files[path].Container.Late) : Parse(path, d);
+            package = files[path].Container.Entries != null ? ParseOld(path, d, Read(Beside(path))) : files[path].Container.New ? Parse5(path, d, files[path].Container.Late, files[path].Container.Latest) : Parse(path, d);
             d = package.Data;
             if (d.Length < 1 << 19)
             {
@@ -625,7 +616,7 @@ namespace ModelConverter
 
         // Files whose names say that they are something else.
         static readonly Regex Passed = new Regex(@"/Animations?/|/(T|MI|M|MM|MF|MPM|MPMI|anim|UI|DA|BP|ABP|ABL|CIN|Amb3D|NS|PS|SDA|IDA|ADA|DT|CQT|WBP|WWise|A|AS|BS|PHYS|SKEL)_[^/]*$|_(PHYS|PhysicsAsset|Skeleton|Skel|anm|mrg|cloth)\.uasset$|/Localization/|/WwiseAudio/", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-        static readonly Regex Hidden = new Regex(@"/Collisions?/|_Collision[_.]|_COL\.uasset$|naked|nude|topless|_Body_(All|Breast|Chest|Hip|Stomach)\.uasset$|_SupportMesh\.uasset$|_nrw_body\d*\.uasset$|/MetaHumans/Common/Controls/|^\.\./\.\./\.\./Engine/", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex Hidden = new Regex(@"/Collisions?/|_Collision[_.]|_COL\.uasset$|naked|nude|topless|_Body_(All|Breast|Chest|Hip|Stomach)\.uasset$|_SupportMesh\.uasset$|_nrw_body\d*\.uasset$|/MetaHumans/Common/Controls/|/Fernbus/Content/Vehicles/(.*/)?([^/]*_)?(Col|Collision|Empty)_|_JustForCollision|^\.\./\.\./\.\./Engine/", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         static readonly Regex Plain = new Regex(@"^(Meshes|Mesh|StaticMesh|Static_Mesh|StaticMeshes|SkeletalMesh|SkeletalMeshes|Static|Geo|Geometry)$", RegexOptions.IgnoreCase);
 
         // Hogwarts Legacy says in these which head, hair and clothes make up each person, and in what colours.
@@ -637,16 +628,16 @@ namespace ModelConverter
             catch (IOException) { return null; }
         }
 
-        public List<ModelEntry> Scan(string root, List<Source> sources, CancellationToken cancel)
+        public List<ModelEntry> Scan(string root, List<Source> sources, CancellationToken cancel, IEnumerable<string> pakFiles = null)
         {
             var home = Source.Folder(root);
             sources.Add(home);
             var entries = new List<ModelEntry>();
-            string folder = Paks(root);
-            if (folder == null) return entries;
+            string folder = pakFiles == null ? Paks(root) : null;
+            if (folder == null && pakFiles == null) return entries;
             var containers = new List<Container>();
             // Patches come last, as their files replace earlier ones.
-            foreach (var file in Directory.GetFiles(folder, "*.utoc").OrderBy(f => f.EndsWith("_P.utoc", StringComparison.OrdinalIgnoreCase)).ThenBy(f => f, StringComparer.OrdinalIgnoreCase))
+            foreach (var file in (folder == null ? new string[0] : Directory.GetFiles(folder, "*.utoc")).OrderBy(f => f.EndsWith("_P.utoc", StringComparison.OrdinalIgnoreCase)).ThenBy(f => f, StringComparer.OrdinalIgnoreCase))
             {
                 cancel.ThrowIfCancellationRequested();
                 try
@@ -660,7 +651,7 @@ namespace ModelConverter
             }
             // With .utoc files there, the .pak files beside them have no models.
             if (containers.Count == 0 && Locked == 0)
-                foreach (var file in Directory.GetFiles(folder, "*.pak", SearchOption.AllDirectories).OrderBy(f => f.EndsWith("_P.pak", StringComparison.OrdinalIgnoreCase)).ThenBy(f => f, StringComparer.OrdinalIgnoreCase))
+                foreach (var file in (pakFiles ?? Directory.GetFiles(folder, "*.pak", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(f => f.EndsWith("_P.pak", StringComparison.OrdinalIgnoreCase)))
                 {
                     cancel.ThrowIfCancellationRequested();
                     try { var c = OpenPak(file); if (c != null) containers.Add(c); }
@@ -686,12 +677,26 @@ namespace ModelConverter
                     string named = Called(file.Key);
                     if (named != null) called[named] = file.Key;
                 }
+            if (pakFiles != null) { mounted = true; Mounts(cancel); }
+            voidtrain = pakFiles == null && files.Keys.Any(k => k.StartsWith("../../../VoidTrain/Content/Ansora/", StringComparison.OrdinalIgnoreCase));
+            trepang = pakFiles == null && files.Keys.Any(k => k.StartsWith("../../../CPPFPS/Content/", StringComparison.OrdinalIgnoreCase));
+            garage = pakFiles == null && files.Keys.Any(k => k.StartsWith("../../../UndergroundGarage/Content/", StringComparison.OrdinalIgnoreCase));
             foreach (var c in containers.Where(c => c.New))
                 try { ReadNeeds(c); }
                 catch (Exception e) { if (!Damaged(e) && !(e is IOException) && !(e is UnauthorizedAccessException)) throw; }
 
             var kinds = new HashSet<ulong>(scripts.Where(s => s.Value == "StaticMesh" || s.Value == "SkeletalMesh" || s.Value == "CustomizableCharacterDefinition" || s.Value == "GearAppearanceItemDefinition").Select(s => s.Key));
-            foreach (var path in Find(kinds, cancel))
+            var paths = Find(kinds, cancel); HashSet<string> routes = null;
+            // Far-away pictures of whole trains, shapes that only stop things, and what the makers and others tried things out with.
+            if (voidtrain) paths.RemoveAll(p => Regex.IsMatch(p, @"/S_Imp_[^/]*$|/C_S_[^/]*$|/Content/(ImpostorBaker|ChameleonDemo|StandardAssets|CinematicLUTsKit1|Temp|BallisticsVFX/DemoMap|Ansora/Test)/|Placeholder|/For_delete/|/Content/(AdvancedMagicFX13|Impacts|M5VFXRPG2|RSEffects|WarpsPack|AuroraBorealis)/|/Environment/Sky/|/Ansora/VFX/(.*/)?((SM|MS|ME)_(?!762x39|Station|Arch|Debris|Depot|IceRock|Pieces)|Blobe|Cast_Mesh|wave_|test_|exploding_|S_VFX|S_Depot_Tunnel_Mask|S_StartingRoom_Portal_Plane)[^/]*$", RegexOptions.IgnoreCase));
+            if (trepang) paths.RemoveAll(p => Regex.IsMatch(p, @"DFMesh\.uasset$|_DF\.uasset$|/(rig_CEO|SM_CEO_Dead)\.uasset$|Collision(s|Mesh)?\.uasset$|_Sky_Sphere\.uasset$", RegexOptions.IgnoreCase));   // only for shadows, for bumping into, the sky, and someone undressed
+            if (garage) { paths.RemoveAll(p => Spare.IsMatch(p)); paths.AddRange(files.Keys.Where(k => Linked.IsMatch(k))); Families(); }
+            if (pakFiles != null)
+            {
+                paths.RemoveAll(p => TrainSimWorldFormat.Useless.IsMatch(p));
+                routes = new HashSet<string>(paths.Select(p => Regex.Match(p, "/Plugins/DLC/([^/]+)/Content/Scenery/", RegexOptions.IgnoreCase)).Where(m => m.Success).Select(m => m.Groups[1].Value), StringComparer.OrdinalIgnoreCase);
+            }
+            foreach (var path in paths)
             {
                 string file = files[path].Container.File;
                 file = file.Substring(root.Length).TrimStart('\\').Replace('\\', '/');
@@ -702,11 +707,18 @@ namespace ModelConverter
                 parts.RemoveAt(parts.Count - 1);
                 if (parts.Count > 1 && parts[1] == "Content") parts.RemoveRange(0, 2);
                 string kept = string.Join("/", parts.Where(p => !Plain.IsMatch(p)));
-                if (files[path].Container.Entries != null)
+                if (routes != null) kept = TrainSimWorldFormat.Place(kept, routes);
+                else if (files[path].Container.Entries != null)
                 {
                     kept = Regex.Replace(Regex.Replace(kept, "(^|/)(_game_|ModAssets)(?=/|$)", "").TrimStart('/'), "^[^/]+/Plugins/(?=[^/]+/Content(/|$))", "");
                     kept = Regex.Replace(Regex.Replace(kept, "^([^/]+)/Content(?=/|$)", "$1"), "^(BUS|MAP|TRAM)_", m => m.Value == "BUS_" ? "Buses/" : m.Value == "MAP_" ? "Maps/" : "Trams/");
                     if (kept == "") kept = "Other";
+                }
+                if (garage)
+                {
+                    var map = Linked.Match(path);
+                    if (map.Success) { name = Family(map.Groups[1].Value); kept = files.Keys.Any(k => k.IndexOf("/NewCars_Reimport/" + map.Groups[1].Value + "/", StringComparison.OrdinalIgnoreCase) > 0) ? "Whole cars" : "Whole engines"; }
+                    else kept = Regex.Replace(Regex.Replace(Regex.Replace(kept, "^UndergroundGarage/Models/New(Cars|Engines)_Reimport/(st\\d\\d)(?:_Replace)?(/Shop)*", m => (m.Groups[1].Value.StartsWith("C", StringComparison.OrdinalIgnoreCase) ? "Car parts/" : "Engine parts/") + Family(m.Groups[2].Value), RegexOptions.IgnoreCase), "^UndergroundGarage/Models/Utilities_Reimport", "Car parts/All cars"), "^UndergroundGarage/", "");
                 }
                 if (Dressed.IsMatch(path))
                 {
@@ -721,6 +733,98 @@ namespace ModelConverter
                 foreach (var entry in same.OrderBy(e => e.Item, StringComparer.Ordinal)) if (++number > 1) entry.Name += " (" + number + ")";
             }
             return entries;
+        }
+
+        // Trepang2 keeps some models with only the engine's grid on them: a car gets its paint where a blueprint or a map puts it down.
+        bool trepang;
+        bool voidtrain;   // does the same
+        bool garage;      // Underground Garage
+        readonly System.Collections.Concurrent.ConcurrentDictionary<string, double[]> squares = new System.Collections.Concurrent.ConcurrentDictionary<string, double[]>();   // its pictures made of several squares side by side, each as wide as 1 on the shape
+        readonly Dictionary<string, List<string>>[] placers = new Dictionary<string, List<string>>[2];   // which blueprints, and which maps, put a model down
+        readonly object placing = new object();
+        readonly ConcurrentDictionary<string, string[]> given = new ConcurrentDictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        static readonly Regex Idle = new Regex(@"/(T|TX|MI|M|MM|MF|SM|S|SK|A|AM|ABP|BS|PHYS|SKEL|NS|P|PS|SW|W|WBP|DA|DT|Curve)_[^/]*$|/Animations?/|/Textures?/|/Sounds?/|/Audio/|/Localization/", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        Dictionary<string, List<string>> FindPlacers(bool maps)
+        {
+            var list = files.Where(f => maps ? f.Key.EndsWith(".umap", StringComparison.OrdinalIgnoreCase) : f.Key.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase) && !Idle.IsMatch(f.Key) && !f.Key.Contains("/Engine/")).ToArray();
+            var found = new ConcurrentBag<KeyValuePair<string, string>>();
+            Parallel.ForEach(list, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Math.Min(8, Environment.ProcessorCount - 1)) }, one =>
+            {
+                try
+                {
+                    var head = ParseOld(one.Key, Read(one.Key), null);
+                    if (!head.Things.Any(t => t.Kind.EndsWith("MeshComponent"))) return;
+                    foreach (var home in head.Homes.Where(h => h.StartsWith("/Game/")).Distinct()) found.Add(new KeyValuePair<string, string>(home, one.Key));
+                }
+                catch (Exception e) { if (!Damaged(e) && !(e is IOException) && !(e is UnauthorizedAccessException)) throw; }
+            });
+            return found.GroupBy(f => f.Key, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Select(f => f.Value).OrderBy(f => f.Length).ThenBy(f => f, StringComparer.Ordinal).ToList(), StringComparer.OrdinalIgnoreCase);
+        }
+
+        // The material that a slot of a model gets where the game uses it, or null.
+        string Placed(Package package, int slot, string slotName)
+        {
+            var all = given.GetOrAdd(package.Path, path =>
+            {
+                string home = Called(path);
+                if (home == null) return new string[0];
+                // A blueprint of the thing itself says more than a map full of them, and is quicker to look through.
+                foreach (var place in new[] { 0, 1 }.SelectMany(kind =>
+                {
+                    List<string> by;
+                    lock (placing) if (placers[kind] == null) placers[kind] = FindPlacers(kind == 1);
+                    return placers[kind].TryGetValue(home, out by) ? by.Take(kind == 0 ? 8 : 3) : new string[0];
+                }))
+                {
+                    var seen = new List<string[]>();
+                    try
+                    {
+                        var other = Load(place);
+                        if (other == null) continue;
+                        foreach (var thing in other.Things.Where(t => t.Kind.EndsWith("MeshComponent")))
+                        {
+                            Values values;
+                            try { values = new Reader(other.Data, thing.At, other.Names).Object(); }
+                            catch (Exception e) { if (!Damaged(e)) throw; continue; }
+                            var mesh = values["StaticMesh"] ?? values["SkeletalMesh"];
+                            if (mesh == null || !path.Equals(Follow(other, mesh), StringComparison.OrdinalIgnoreCase)) continue;
+                            var own = values.List("OverrideMaterials").Select(v => Follow(other, v)).Select(v => v == null || v.Contains("/WorldGridMaterial.") || v == place ? null : v).ToArray();
+                            if (own.Any(v => v != null)) seen.Add(own);
+                        }
+                    }
+                    catch (Exception e) { if (!Damaged(e) && !(e is IOException) && !(e is UnauthorizedAccessException)) throw; }
+                    if (seen.Count > 0) return seen.GroupBy(v => string.Join("|", v)).OrderByDescending(v => v.Count()).ThenBy(v => v.Key, StringComparer.Ordinal).First().First();
+                }
+                return new string[0];
+            });
+            if (slot < all.Length && all[slot] != null) return all[slot];
+            if (!Regex.IsMatch(slotName ?? "", "^(M|MI|MM|Mat)_", RegexOptions.IgnoreCase)) return null;
+            string end = "/" + slotName + ".uasset";
+            return files.Keys.Where(k => k.EndsWith(end, StringComparison.OrdinalIgnoreCase)).OrderBy(k => k, StringComparer.Ordinal).FirstOrDefault();
+        }
+
+        // Some add-ons of Train Sim World go by another name than their folder: GWRHST is /GWR_HST/. Each package says its own name.
+        bool mounted;
+        void Mounts(CancellationToken cancel)
+        {
+            var groups = called.Where(c => !c.Key.StartsWith("/Game/", StringComparison.OrdinalIgnoreCase) && !c.Key.StartsWith("/Engine/", StringComparison.OrdinalIgnoreCase)).GroupBy(c => c.Key.Substring(0, c.Key.IndexOf('/', 1) + 1), StringComparer.OrdinalIgnoreCase).ToList();
+            foreach (var group in groups)
+            {
+                cancel.ThrowIfCancellationRequested(); string mount = null; int tries = 0;
+                foreach (var one in group.OrderBy(c => c.Key, StringComparer.Ordinal))
+                {
+                    if (++tries > 5) break;
+                    try
+                    {
+                        string rest = one.Key.Substring(group.Key.Length - 1), own = ParseOld(one.Value, Read(one.Value), null).Names.FirstOrDefault(n => n.Length > rest.Length + 1 && n[0] == '/' && n.EndsWith(rest, StringComparison.OrdinalIgnoreCase) && n.IndexOf('/', 1) == n.Length - rest.Length);
+                        if (own != null) { mount = own.Substring(0, own.Length - rest.Length + 1); break; }
+                    }
+                    catch (Exception e) { if (!Damaged(e) && !(e is IOException) && !(e is UnauthorizedAccessException) && !(e is NullReferenceException) && !(e is ArgumentException)) throw; }
+                }
+                if (mount == null || mount.Equals(group.Key, StringComparison.OrdinalIgnoreCase)) continue;
+                foreach (var one in group.ToList()) { string name = mount + one.Key.Substring(group.Key.Length); if (!called.ContainsKey(name)) called[name] = one.Value; }
+            }
         }
 
         // Looks at the start of each package, which says what kinds of object it holds.
@@ -747,7 +851,7 @@ namespace ModelConverter
                                 if (!open.TryGetValue(place.Container.File, out stream)) open[place.Container.File] = stream = WarThunder.OpenShared(place.Container.File);
                                 if (place.Container.Entries != null)
                                 {
-                                    if (ParseOld(list[i].Key, Read(stream, place), null).Things.Any(t => t.Kind == "StaticMesh" || t.Kind == "SkeletalMesh")) found.Add(list[i].Key);
+                                    var head = ParseOld(list[i].Key, Read(stream, place), null); if (head.Things.Any(t => t.Kind == "StaticMesh" || t.Kind == "SkeletalMesh") && !(mounted && TrainSimWorldFormat.Unpainted(list[i].Key, head.Names))) found.Add(list[i].Key);
                                     continue;
                                 }
                                 long size = place.Container.Size[place.Index];
@@ -768,10 +872,10 @@ namespace ModelConverter
 
         // ---- Reading models ----
 
-        public ModelData Load(ModelEntry entry)
+        public ModelData Load(ModelEntry entry, bool exportMaps = false)
         {
             var model = new ModelData();
-            try { new Builder(this, model).Read(entry.Item); }
+            try { new Builder(this, model, exportMaps).Read(entry.Item); }
             catch (Exception e)
             {
                 if (!Damaged(e)) throw;
@@ -781,9 +885,11 @@ namespace ModelConverter
             return model;
         }
 
+        Dictionary<string, string> liveries;
+
         class Piece { public int Slot, First, Faces; }
 
-        class Look { public Func<int, Color> Dyed; public Picture Sheet; public double[] Repeat; public string Name, ImageName; public BitmapSource Image; public Color Color = Color.FromRgb(0xB4, 0xB8, 0xB6); public bool Transparent, Hidden; }
+        class Look { public Material Layers; public Func<int, Color> Dyed; public Picture Sheet; public double[] Repeat; public string Name, ImageName; public BitmapSource Image; public Color Color = Color.FromRgb(0xB4, 0xB8, 0xB6); public bool Transparent, Hidden; public readonly List<MaterialTexture> Maps = new List<MaterialTexture>(); }
 
         // A material: another one with some settings changed.
         class Material
@@ -791,6 +897,8 @@ namespace ModelConverter
             public string Name, Master = "", Blend = "";
             public bool Old;   // from a .pak, or from Unreal Engine 5
             public bool New;   // from Unreal Engine 5
+            public bool Latest;   // from 5.6
+            public bool Trepang, Voidtrain, Garage;
             public SortedDictionary<int, Material> Layers = new SortedDictionary<int, Material>();   // what it's made of, from the bottom up
             public readonly List<string> Others = new List<string>();   // pictures that aren't settings
             public readonly Dictionary<string, string> Pictures = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -800,21 +908,24 @@ namespace ModelConverter
             public readonly HashSet<string> Chosen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);   // the settings that were changed from what they first were
         }
 
-        class Builder
+        partial class Builder
         {
             int limit = 2048;
+            string livery;    // the paint of the bus that is being read
             Values dyes;      // changes to the materials of what is being read
             Package dyer;
             readonly Unreal game;
             readonly ModelData model;
+            readonly bool exportMaps;
 
-            public Builder(Unreal game, ModelData model) { this.game = game; this.model = model; }
+            public Builder(Unreal game, ModelData model, bool exportMaps = false) { this.game = game; this.model = model; this.exportMaps = exportMaps; }
 
             public void Read(string path)
             {
                 var package = game.Load(path);
                 var thing = package == null ? null : package.Things.FirstOrDefault(t => t.Kind == "StaticMesh") ?? package.Things.FirstOrDefault(t => t.Kind == "SkeletalMesh");
                 if (thing == null && package != null && Dressed.IsMatch(path)) { Dress(package); return; }
+                if (thing == null && package != null && game.garage && Linked.IsMatch(path)) { Assemble(package); return; }
                 if (thing == null) throw new InvalidDataException();
                 if (thing.Kind == "StaticMesh") Solid(package, thing); else Skinned(package, thing);
             }
@@ -941,6 +1052,7 @@ namespace ModelConverter
                         r.Skip(8);
                         for (int k = 0; k < (package.New ? 5 : 4); k++) r.Flag();
                     }
+                    if (package.Latest) r.Skip(56);   // how large it is
                     r.Float();
                     bool gone = r.Flag(), here = r.Flag();
                     if (gone) continue;   // this version isn't in the game's files
@@ -952,6 +1064,7 @@ namespace ModelConverter
                         if (d == null) { r.Skip(88 + 12); continue; }
                         data = new Reader(d, 0, package.Names);
                     }
+                    if (package.Latest && data.Flag()) throw new InvalidDataException();
                     data.Skip(2);
                     var points = new Points(data);
                     data.Skip(2);
@@ -1020,7 +1133,7 @@ namespace ModelConverter
                 var values = Start(package, thing, out r);
                 r.Skip(2 + (package.New ? 56 : 28));
                 var links = new List<KeyValuePair<object, string>>();
-                for (int i = Count(r.Int(), 4096); i > 0; i--) { object link = new Link { Index = r.Int() }; links.Add(new KeyValuePair<object, string>(link, r.Name())); r.Skip(28); }
+                for (int i = Count(r.Int(), 4096); i > 0; i--) { object link = new Link { Index = r.Int() }; links.Add(new KeyValuePair<object, string>(link, r.Name())); r.Skip(package.Latest ? 32 : 28); }
                 var bones = new string[Count(r.Int(), 65536)];
                 var over = new int[bones.Length];
                 for (int i = 0; i < bones.Length; i++) { bones[i] = r.Name(); over[i] = r.Int(); }
@@ -1040,15 +1153,15 @@ namespace ModelConverter
                     var pieces = new List<Piece>();
                     for (int i = 0, n = Count(r.Int(), 4096); i < n; i++)
                     {
-                        r.Skip(2);
+                        r.Byte();
+                        bool fewer = (r.Byte() & 1) != 0 && package.Latest;
                         var piece = new Piece { Slot = r.Short(), First = r.Int(), Faces = r.Int() };
                         r.Flag(); r.Byte(); r.Flag(); if (package.Homes == null) r.Flag(); r.Int();
                         if (package.New) for (int k = r.Int(); k > 0; k--) r.Skip(64L * r.Int());
                         else r.Skip(64L * r.Int());   // cloth
                         r.Skip(2L * r.Int());
                         r.Skip(4 + 4 + 2 + 20);
-                        r.Skip(4L * r.Int());
-                        r.Skip(8L * r.Int());
+                        if (!fewer) { r.Skip(4L * r.Int()); r.Skip(8L * r.Int()); }
                         if (i < swaps.Count && swaps[i] is double && (double)swaps[i] >= 0) piece.Slot = (int)(double)swaps[i];
                         if (!r.Flag()) pieces.Add(piece);
                     }
@@ -1148,6 +1261,7 @@ namespace ModelConverter
                     if (piece.Faces == 0) continue;
                     if (piece.First < 0 || piece.Faces < 0 || piece.First + 3L * piece.Faces > corners) throw new InvalidDataException();
                     string path = piece.Slot >= 0 && piece.Slot < links.Count ? game.Follow(package, links[piece.Slot].Key) ?? (package.New ? game.Material5(links[piece.Slot].Value) : null) : null;
+                    if ((game.trepang || game.voidtrain || game.garage) && piece.Slot >= 0 && piece.Slot < links.Count && (path == null || path.Contains("/WorldGridMaterial."))) path = game.Placed(package, piece.Slot, links[piece.Slot].Value) ?? path;
                     string key = path ?? "slot " + piece.Slot;
                     Look look;
                     if (!looks.TryGetValue(key, out look))
@@ -1155,6 +1269,7 @@ namespace ModelConverter
                         string name = path != null ? Path.GetFileNameWithoutExtension(path) : piece.Slot >= 0 && piece.Slot < links.Count ? links[piece.Slot].Value : "plain";
                         looks[key] = look = new Look { Name = Regex.Replace(name, @"[^\w\-]+", "_") };
                         if (path != null) wanted.Add(new KeyValuePair<Look, string>(look, path));
+                        if (game.trepang && (path == null || path.Contains("/WorldGridMaterial.")) && Regex.IsMatch(Path.GetFileName(package.Path) + " " + (piece.Slot >= 0 && piece.Slot < links.Count ? links[piece.Slot].Value : ""), "glass", RegexOptions.IgnoreCase)) { look.Color = Color.FromArgb(90, 0x9C, 0xB0, 0xB4); look.Transparent = true; }
                         parts[look] = new Part { Material = look.Name };
                         for (int i = 2; model.Parts.Any(p => p.Material == parts[look].Material); i++) parts[look].Material = look.Name + "_" + i;
                         model.Parts.Add(parts[look]);
@@ -1182,13 +1297,19 @@ namespace ModelConverter
                         if (a != b && b != c && a != c) part.Faces.Add(new[] { a, b, c });
                     }
                 }
+                livery = package.Latest ? Livery(package.Path) : null;
                 Parallel.ForEach(wanted, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Math.Min(8, Environment.ProcessorCount - 1)) }, w =>
                 {
                     try
                     {
                         if (package.Homes != null && Regex.IsMatch(package.Path, "/Skin/(Fem|M)ale/_Shared/")) { w.Key.Color = Color.FromRgb(0xD2, 0xA0, 0x84); return; }
                         string own = package.Homes != null && w.Value.Contains("ModularNpc_Debug") ? Own(package) : null;
-                        if (own == null) { Paint(w.Value, w.Key); return; }
+                        if (own == null)
+                        {
+                            Paint(w.Value, w.Key);
+                            if (exportMaps && !w.Key.Hidden) MoreTextures(w.Value, w.Key);
+                            return;
+                        }
                         bool alpha;
                         var picture = game.Texture(own, limit, out alpha);
                         if (picture == null) return;
@@ -1220,18 +1341,60 @@ namespace ModelConverter
                 {
                     pair.Value.Image = pair.Key.Image;
                     pair.Value.ImageName = pair.Key.Image == null ? null : pair.Key.ImageName;
+                    pair.Value.TextureMaps.AddRange(pair.Key.Maps);
                     pair.Value.Color = pair.Key.Color;
                     pair.Value.Transparent = pair.Key.Transparent;
-                    var turn = pair.Key.Repeat;
+                    var turn = pair.Key.Repeat; double[] squared;
+                    if (pair.Key.ImageName != null && game.squares.TryGetValue(pair.Key.ImageName, out squared)) turn = squared;
                     if (turn != null && pair.Key.Image != null) for (int i = 0; i < pair.Value.Uvs.Count; i++) { var uv = pair.Value.Uvs[i]; pair.Value.Uvs[i] = new Point(uv.X * turn[0] + turn[2], uv.Y * turn[1] + turn[3]); }
                     if (pair.Key.Hidden) model.Parts.Remove(pair.Value);
                     if (pair.Key.Dyed != null && !pair.Key.Hidden) Shades(pair.Value, pair.Key, squares[pair.Key]);
+                    if (pair.Key.Layers != null) Layered(pair.Value, pair.Key, squares[pair.Key]);
                     if (pair.Key.Sheet != null) Split(pair.Value, pair.Key, squares[pair.Key]);
                 }
                 model.Parts.RemoveAll(p => p.Faces.Count == 0);
             }
 
             static int Square(int colour) { return Math.Min(7, (int)Math.Round(colour / 25.3)); }
+
+            // Buildings in Fernbus Simulator have up to four pictures: the colour painted on each point says which one goes there.
+            void Layered(Part whole, Look look, List<int> paints)
+            {
+                var m = look.Layers;
+                var names = new[] { "Black", "Red", "Green", "Blue" };
+                Func<int, int[], int> where = (shift, face) => face.Sum(v => paints[v] >> shift & 255);
+                var groups = whole.Faces.GroupBy(f => paints.Count != whole.Points.Count ? 0 : where(0, f) > 382 ? 3 : where(8, f) > 382 ? 2 : where(16, f) > 382 ? 1 : 0).OrderBy(g => g.Key).ToList();
+                model.Parts.Remove(whole);
+                foreach (var group in groups)
+                {
+                    string layer = names[group.Key] + " Channel Base";
+                    var tint = Colour(m, layer + " Color") ?? new[] { 1.0, 1, 1, 1 };
+                    var part = new Part { Material = groups.Count == 1 ? whole.Material : whole.Material + "_" + names[group.Key], Color = Shown(tint) };
+                    string path = Picture(m, layer);
+                    bool unused;
+                    Picture picture = null;
+                    try { picture = path == null || Filler.IsMatch(path) ? null : game.Texture(path, limit, out unused); }
+                    catch (Exception e) { if (!Damaged(e) && !(e is IOException)) throw; }
+                    if (picture != null)
+                    {
+                        var p = picture.Pixels;
+                        var rows = tint.Take(3).Select(v => Enumerable.Range(0, 256).Select(i => Byte(Screen(Light(i / 255.0) * v))).ToArray()).ToArray();
+                        for (int i = 0; i < p.Length; i += 4) { p[i] = rows[2][p[i]]; p[i + 1] = rows[1][p[i + 1]]; p[i + 2] = rows[0][p[i + 2]]; p[i + 3] = 255; }
+                        part.Image = Images.Make(picture.Width, picture.Height, p);
+                        part.ImageName = Path.GetFileNameWithoutExtension(path) + (tint.Take(3).Any(v => Math.Abs(v - 1) > 0.02) ? Number(tint) : "");
+                    }
+                    var moved = new Dictionary<int, int>();
+                    foreach (var face in group)
+                        part.Faces.Add(face.Select(v =>
+                        {
+                            int n;
+                            if (moved.TryGetValue(v, out n)) return n;
+                            part.Points.Add(whole.Points[v]); part.Normals.Add(whole.Normals[v]); part.Uvs.Add(whole.Uvs[v]);
+                            return moved[v] = part.Points.Count - 1;
+                        }).ToArray());
+                    model.Parts.Add(part);
+                }
+            }
 
             // Vehicles in Firefighting Simulator are painted point by point, in a few plain colours: each becomes a part of its own.
             void Shades(Part whole, Look look, List<int> paints)
@@ -1333,8 +1496,8 @@ namespace ModelConverter
                 {
                     m = new Material { Master = thing.Name, Blend = values.Text("BlendMode") };
                     var stock = values.Sub("CachedExpressionData").Sub("Parameters");
-                    m.New = package.New;
-                    m.Old = package.Homes != null || package.New;
+                    m.New = package.New; m.Latest = package.Latest;
+                    m.Old = package.Homes != null || package.New; m.Trepang = game.trepang; m.Voidtrain = game.voidtrain; m.Garage = game.garage;
                     m.Others.AddRange(values.Sub("CachedExpressionData").List("ReferencedTextures").Select(v => game.Follow(package, v)).Where(v => v != null));
                     Defaults(stock, "RuntimeEntries", "ScalarValues", (n, v) => { var to = Of(m, n); if (to != null && v is double) to.Numbers[n.Text("Name")] = (double)v; });
                     Defaults(stock, "RuntimeEntries#1", "VectorValues", (n, v) => { var to = Of(m, n); if (to != null && v is double[]) to.Colours[n.Text("Name")] = (double[])v; });
@@ -1409,8 +1572,203 @@ namespace ModelConverter
             static readonly Regex Unlikely = new Regex(@"detail|moss|snow|swatch|mask|tint|noise|grass|ramp|lut|normal|mro|sro|rough|distort|emiss|curve|gradient|puddle|dirt|dust|decay|wet|gore|burnt", RegexOptions.IgnoreCase);
             static readonly Regex Ending = new Regex(@"_(d|diffuse|dif|bc|basecolor|albedo|color|c|ca)(_png)?\.uasset$", RegexOptions.IgnoreCase);
 
+            // Fernbus Simulator's materials share pictures of snow, rain and dirt that lie over the real one, and fillers that stand for nothing.
+            static readonly Regex OverPicture = new Regex(@"snow|rain(?!bow)|drops_|MuddySand|universal_\d|T_Linear_Color|T_Base\.|T_Color\.|T_Normal\.|4x4|gr[ae]y_?scale|grunge|noise|glow_?ma|Imperfections|Debug_|T_Infil1|dirt|moss|dust|crack|default(?!_D\.)|DebugNumber|FlipBook|BlendFunc|cube_?map|T_mask|T_White|T_Black|/White\.|/Black\.|UV_test|variation|DecalLeaves|curtain_", RegexOptions.IgnoreCase);
+            static readonly Regex OverSetting = new Regex(@"snow|rain|moss|dirt|dust|socket|puddle|water|detail|strip|crack|wet|night|emis|tint|mask|light|curtain|normal|channel|subsurface|fresnel|glass|frame|roughness|metal(?!lic color)", RegexOptions.IgnoreCase);
+            static readonly Regex Broad = new Regex(@"_(d|diffuse|diff|dif|bc|bcr|base_?colou?r|albedo|alb|colou?r|c|ca)(_\d+)?(_png)?\.uasset$|/(ALB|DIFF?)_", RegexOptions.IgnoreCase);
+            static readonly string[] Own5 = { "basetexture", "base textur", "base texture", "alb", "base", "diff", "facade texture", "building tex", "interior texture", "texture" };
+
+            static readonly Regex Filler = new Regex(@"/Engine/|/(T_Base|T_Color|T_Normal|T_Linear_Color|T_Black\w*|T_White\w*|T_GrayScale\w*|T_4x4|T_Alpha_4x4|Black|White|Clear|DefaultTexture|DefaultDiffuse)\.", RegexOptions.IgnoreCase);
+
+            static bool Laid(Material m, Regex over, string what)
+            {
+                foreach (Match one in over.Matches(what)) if ((m.Name + m.Master).IndexOf(one.Value.Trim('/', '.', '_'), StringComparison.OrdinalIgnoreCase) < 0) return true;
+                return false;
+            }
+
+            static IEnumerable<string> Words(string name) { return Regex.Matches(name, "[A-Z]?[a-z]{2,}|[A-Z]{2,}|[0-9]+").Cast<Match>().Select(v => v.Value.ToLowerInvariant().TrimStart('0')).Where(v => v != "" && v != "inst" && v != "uasset").Distinct(); }
+
+            static KeyValuePair<string, string> Colour5(Material m)
+            {
+                var some = m.Pictures.Where(p => p.Value != "" && !Laid(m, OverPicture, Path.GetFileName(p.Value).Insert(0, "/")) && !Laid(m, OverSetting, p.Key) && !Other.IsMatch(p.Value.Replace("_M.uasset", ".uasset"))).OrderBy(p => p.Key, StringComparer.Ordinal).ToList();
+                foreach (bool chosen in new[] { true, false })
+                {
+                    var now = some.Where(p => m.Chosen.Contains(p.Key) == chosen).ToList();
+                    foreach (var name in Usual.Concat(Own5))
+                    {
+                        var one = m.Pictures.FirstOrDefault(p => p.Key.Equals(name, StringComparison.OrdinalIgnoreCase) && m.Chosen.Contains(p.Key) == chosen && p.Value != "" && !Filler.IsMatch(p.Value));
+                        if (one.Value != null) return one;
+                    }
+                    foreach (var test in new Func<KeyValuePair<string, string>, bool>[] { p => Likely.IsMatch(p.Key) && Broad.IsMatch(p.Value), p => Broad.IsMatch(p.Value), p => Likely.IsMatch(p.Key) })
+                    {
+                        var one = now.FirstOrDefault(test);
+                        if (one.Value != null) return one;
+                    }
+                }
+                if (m.Blend == "BLEND_Masked" && m.Pictures.Any(p => m.Chosen.Contains(p.Key) && p.Value != "" && p.Key.IndexOf("mask", StringComparison.OrdinalIgnoreCase) >= 0 && !Filler.IsMatch(p.Value))) return new KeyValuePair<string, string>("", null);
+                // Pictures that aren't settings: the one named like the material, or with a picture of its bumps beside it.
+                var words = new HashSet<string>(Words(m.Name).Concat(Words(m.Master)));
+                var rest = m.Others.Where(o => !o.Contains("/Engine/") && !Laid(m, OverPicture, Path.GetFileName(o).Insert(0, "/")) && !Other.IsMatch(o) && !Regex.IsMatch(o, "_(normal|orm|roughness|rough|metallic|occlusion\\w*|ambient|rsa|nrm|e|id|o|h|height|opacity|alpha|mero|norm|height\\d*|mask|masks)\\.uasset$|(?<!M-)normal|mask_|_N_", RegexOptions.IgnoreCase)).Distinct().ToList();
+                var best = rest.Select(o =>
+                {
+                    string name = Path.GetFileNameWithoutExtension(o), bare = Regex.Replace(name, "_(D|BC|BaseColor|Base_Color|Albedo|DIFF?)$", "", RegexOptions.IgnoreCase);
+                    return new { Path = o, Score = 2 * Words(name).Count(words.Contains) + (Broad.IsMatch(o) ? 3 : 0) + (m.Others.Any(b => b != o && Path.GetFileName(b).StartsWith(bare + "_", StringComparison.OrdinalIgnoreCase)) ? 2 : 0) };
+                }).OrderByDescending(o => Words(Path.GetFileNameWithoutExtension(o.Path)).Any(words.Contains)).ThenByDescending(o => o.Score).FirstOrDefault();
+                bool named = best != null && Words(Path.GetFileNameWithoutExtension(best.Path)).Any(words.Contains);
+                return new KeyValuePair<string, string>("", best != null && (named || (m.Others.Count <= 8 && (best.Score > 0 || rest.Count == 1))) ? best.Path : null);
+            }
+
+            // Buses are kept with a map of where the player's own colours go. The paint the game gives each of them first is in another folder, named after the bus.
+            string Livery(string path)
+            {
+                const string inside = "/Repaints/FBS/Default/";
+                var own = Regex.Match(path, "/Vehicles/([^/]+)/(?:.*/)?([^/]+)\\.uasset$");
+                if (!own.Success) return null;
+                if (game.liveries == null)
+                    game.liveries = game.files.Keys.Where(f => f.Contains(inside) && f.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase) && !Regex.IsMatch(f, "RepaintInfo|Windows", RegexOptions.IgnoreCase))
+                        .GroupBy(f => Regex.Match(f, "/Vehicles/([^/]+)/").Groups[1].Value).Where(f => f.Key != "" && f.Count() == 1).ToDictionary(f => f.Key, f => f.First());
+                string found;
+                if (game.liveries.TryGetValue(own.Groups[1].Value, out found)) return found;
+                Func<string, List<string>> numbers = v => Regex.Matches(v, "[0-9]+").Cast<Match>().Select(n => n.Value).ToList();
+                var has = numbers(own.Groups[2].Value);
+                string start = own.Groups[1].Value.Substring(0, Math.Min(3, own.Groups[1].Value.Length));
+                return game.liveries.Where(l => l.Key.StartsWith(start) && numbers(l.Key).Any(n => n.Length > 1) && numbers(l.Key).Where(n => n.Length > 1).All(has.Contains)).OrderByDescending(l => numbers(l.Key).Count).ThenBy(l => l.Key.Length).Select(l => l.Value).FirstOrDefault();
+            }
+
+            // Clothes in Trepang2: two pictures say with their four channels where each of eight colours goes.
+            void Clothes(Material m, Picture picture, Look look)
+            {
+                var p = picture.Pixels; string used = "";
+                for (int n = 0; n < 8; n++)
+                {
+                    var tint = Colour(m, "Color_Tint_0" + (n + 1)); string path = Picture(m, n < 4 ? "Color Mask 01" : "Color Mask 02");
+                    if (path == null || tint == null || tint.Take(3).All(v => Math.Abs(v - 1) < 0.02)) continue;
+                    bool alpha; var mask = game.Texture(path, 1024, out alpha);
+                    if (mask == null) continue;
+                    int channel = n % 4 == 3 ? 3 : 2 - n % 4;
+                    if (channel == 3) { bool says = false; for (int i = 3; i < mask.Pixels.Length && !says; i += 4) says = mask.Pixels[i] < 5; if (!alpha || !says) continue; }
+                    var rows = Enumerable.Range(0, 3).Select(c => Enumerable.Range(0, 256).Select(i => Byte(Screen(Light(i / 255.0) * tint[2 - c]))).ToArray()).ToArray();
+                    for (int i = 0; i < p.Length; i += 4)
+                    {
+                        int much = mask.Pixels[Same(picture, mask, i / 4) + channel];
+                        if (much > 0) for (int c = 0; c < 3; c++) p[i + c] = (byte)(p[i + c] + (rows[c][p[i + c]] - p[i + c]) * much / 255);
+                    }
+                    used += n + string.Join(",", tint);
+                }
+                if (used != "") look.ImageName += "_" + used.Aggregate(17u, (h, c) => h * 31 + c).ToString("x8");
+            }
+
+            // Furniture in Trepang2: a grey picture of the grain, and three colours that go from its light places to its dark ones.
+            bool Grain(Material m, Look look)
+            {
+                bool unused; string path = Picture(m, "Mask");
+                var to = new[] { "Albedo_Color_1", "Albedo_Color_2", "Albedo_Color_3" }.Select(n => Colour(m, n)).ToArray();
+                var picture = path == null || to.Any(c => c == null) ? null : game.Texture(path, limit, out unused);
+                if (picture == null) return false;
+                double bright = m.Numbers.ContainsKey("Global_Brightness") ? m.Numbers["Global_Brightness"] : 1;
+                var rows = Enumerable.Range(0, 3).Select(c => Enumerable.Range(0, 256).Select(v => { double x = (255 - v) / 127.5; int from = x < 1 ? 0 : 1; x -= from; return Byte(Screen(bright * (to[from][c] * (1 - x) + to[from + 1][c] * x))); }).ToArray()).ToArray();
+                var p = picture.Pixels;
+                for (int i = 0; i < p.Length; i += 4) { int v = p[i + 1]; p[i] = rows[2][v]; p[i + 1] = rows[1][v]; p[i + 2] = rows[0][v]; p[i + 3] = 255; }
+                look.Image = Images.Make(picture.Width, picture.Height, p);
+                look.ImageName = m.Name + "_" + Path.GetFileNameWithoutExtension(path);
+                return true;
+            }
+
+            // What a material without a picture looks like.
+            void Plain5(Material m, Look look, bool through)
+            {
+                string key = m.Colours.Keys.Where(k => Regex.IsMatch(k, "colou?r", RegexOptions.IgnoreCase) && !Laid(m, OverSetting, k)).OrderByDescending(m.Chosen.Contains).ThenByDescending(k => Regex.IsMatch(k, "base|wall|main", RegexOptions.IgnoreCase)).ThenBy(k => k, StringComparer.Ordinal).FirstOrDefault() ?? (m.Colours.ContainsKey("Param") && m.Pictures.Count == 0 ? "Param" : null);
+                if (key != null) look.Color = Shown(m.Colours[key], through ? (byte)120 : (byte)255);
+                else if (Regex.IsMatch(m.Name, "black|rubber|tires?|frit", RegexOptions.IgnoreCase)) look.Color = Color.FromArgb(through ? (byte)120 : (byte)255, 0x1E, 0x1E, 0x20);
+                else if (through) look.Color = Color.FromArgb(120, look.Color.R, look.Color.G, look.Color.B);
+                look.Transparent = through;
+                if (m.Blend != "BLEND_Masked") return;
+                // Railings and nets: only a picture of where there is something.
+                string where = m.Pictures.Where(p => p.Value != "" && m.Chosen.Contains(p.Key) && Regex.IsMatch(p.Key, "mask|opacity|alpha", RegexOptions.IgnoreCase) && !Laid(m, OverPicture, "/" + Path.GetFileName(p.Value))).Select(p => p.Value).FirstOrDefault();
+                bool packed;
+                var shape = where == null ? null : game.Texture(where, limit, out packed);
+                if (shape == null) return;
+                var d = shape.Pixels;
+                bool inside = false;
+                for (int i = 3; i < d.Length && !inside; i += 4) inside = d[i] < 250;
+                for (int i = 0; i < d.Length; i += 4) { if (!inside) d[i + 3] = d[i + 2]; d[i] = look.Color.B; d[i + 1] = look.Color.G; d[i + 2] = look.Color.R; }
+                look.Transparent = true;
+                look.Image = Images.Make(shape.Width, shape.Height, d);
+                look.ImageName = Path.GetFileNameWithoutExtension(where) + Number(new double[] { look.Color.R, look.Color.G, look.Color.B });
+            }
+
+            // Underground Garage paints its cars and engines with plain colours, over which it lays dirt, rust and scratches as they wear.
+            static readonly Regex Wear = new Regex(@"/T_Basic_|/RT_|/DefaultTexture|/T_Dirt\d?_|/T_Rustcar_|/T_ScratchesCar_|/T_Flakes_|dissolve|/T_Placeholder_|/T_Maska_|/T_(napisy|Rust|Ground_Soil)_", RegexOptions.IgnoreCase);
+
+            bool Garaged(Material m, Look look, bool through)
+            {
+                foreach (var name in m.Pictures.Where(p => Wear.IsMatch(p.Value)).Select(p => p.Key).ToList()) if (name != "AlphaMap") m.Pictures.Remove(name);
+                m.Others.RemoveAll(o => Wear.IsMatch(o));
+                double[] color = null; byte solid = 255; string shape; double across, down;
+                if (m.Numbers.TryGetValue("U Tilling", out across) && m.Numbers.TryGetValue("V Tilling", out down) && across > 0 && down > 0) look.Repeat = new[] { across, down, 0, 0 };
+                if (m.Master == "M_Glass" && m.Chosen.Contains("Diffuse_Color")) { color = Colour(m, "Diffuse_Color"); solid = 150; }
+                else if (m.Master == "M_LightsNeon") color = Colour(m, "Color Emission");
+                else if (m.Master == "M_Lights") color = Colour(m, m.Chosen.Contains("Color Front") ? "Color Front" : "Color");
+                else if (m.Master == "M_napis" || m.Master == "M_MaskedElements") color = Colour(m, "Body Color");
+                else if (m.Colours.ContainsKey("StartColor"))
+                {
+                    if (m.Pictures.TryGetValue("BaseMap", out shape) && !Regex.IsMatch(shape, @"_[RMN]\.uasset$", RegexOptions.IgnoreCase)) return false;
+                    color = Colour(m, "StartColor");
+                }
+                if (color == null) return false;
+                look.Color = Shown(color, solid); look.Transparent = through || solid < 255;
+                // Grilles: a picture of where there is something, repeated many times.
+                bool alpha; if (!m.Pictures.TryGetValue("AlphaMap", out shape) || !m.Chosen.Contains("AlphaMap") || Wear.IsMatch(shape)) return true;
+                var holes = game.Texture(shape, 512, out alpha); if (holes == null) return true;
+                var d = holes.Pixels;
+                for (int i = 0; i < d.Length; i += 4) { d[i + 3] = d[i + 2]; d[i] = look.Color.B; d[i + 1] = look.Color.G; d[i + 2] = look.Color.R; }
+                look.Transparent = true; look.Image = Images.Make(holes.Width, holes.Height, d);
+                look.ImageName = Path.GetFileNameWithoutExtension(shape) + Number(new double[] { look.Color.R, look.Color.G, look.Color.B });
+                return true;
+            }
+
+            // Train Sim World fills in for missing pictures with a chart of colours. Wheels say nothing themselves and take their picture from
+            // the material they are named after. Running numbers are put together by the game, so there is nothing to show for them.
+            bool Chart(ref Material m, string path)
+            {
+                Func<string, bool> chart = v => v != null && v.Contains("/T_ColourSpectrum_");
+                m.Others.RemoveAll(v => chart(v)); string held;
+                if (m.Pictures.TryGetValue("Decal Diffuse+Mask", out held) && chart(held)) return false;
+                if (!m.Pictures.TryGetValue("BaseTrain Diffuse", out held) || !chart(held) || m.Chosen.Contains("BaseTrain Diffuse")) return true;
+                int slash = path.LastIndexOf('/') + 1; string folder = path.Substring(0, slash), name = Path.GetFileNameWithoutExtension(path);
+                for (int cut; (cut = name.LastIndexOf('_')) > 3;)
+                {
+                    name = name.Substring(0, cut); string near = folder + name + ".uasset", own; if (!game.files.ContainsKey(near)) continue;
+                    var other = Open(near, 0); if (other != null && other.Pictures.TryGetValue("BaseTrain Diffuse", out own) && !chart(own) && other.Chosen.Contains("BaseTrain Diffuse")) { m = other; m.Others.RemoveAll(v => chart(v)); return true; }
+                }
+                m.Pictures.Remove("BaseTrain Diffuse"); return true;
+            }
+
+            // Trepang2 has its own names for the picture with the colours; some of its materials have it built in.
+            static readonly string[] OwnTrepang = { "ALB", "ALB_TXTR", "[Layer 1] Albedo+Alpha", "Color AlphaTintMask" }, TintsTrepang = { "Reg_TINT", "ALBEDO TINT", "Base Tint", "[Layer 1] Tint+Roughness", "Color Multi" };
+            static readonly Regex BuiltIn = new Regex(@"_(ALB\d*|A|BC|BSM|D|Color|BaseColor|Albedo)\.uasset$", RegexOptions.IgnoreCase), Overlay = new Regex("DAM_|damage|leak|mud|(?<!steel)dirt|rust|moss|detail|noise|cloud|fill|scratch|grunge|mask", RegexOptions.IgnoreCase);
+
             static KeyValuePair<string, string> Colour(Material m)
             {
+                if (!m.Trepang && !m.Voidtrain && !m.Garage) return Usually(m);
+                if (m.Voidtrain && m.Pictures.ContainsKey("SkinTone Mask"))   // make-up has names of its own, the skin under it has not
+                {
+                    string skin = m.Others.FirstOrDefault(o => Regex.IsMatch(o, @"Head[^/]*_D\.uasset$", RegexOptions.IgnoreCase) && !Regex.IsMatch(o, "_Unperf|_Old_", RegexOptions.IgnoreCase));
+                    if (skin != null) return new KeyValuePair<string, string>("", skin);
+                }
+                if (m.Trepang) foreach (var name in OwnTrepang) { string path = Picture(m, name); if (path != null && !Blank.IsMatch(path)) return new KeyValuePair<string, string>(name, path); }
+                var one = Usually(m);
+                if (one.Value != null) return one;
+                one = m.Pictures.Where(p => p.Key.StartsWith("MaterialExpression") && p.Value != "" && !Blank.IsMatch(p.Value) && !Other.IsMatch(p.Value) && !Regex.IsMatch(p.Value, "_(norm|spec|normal|nmp|rmn|rhn|rough\\w*|metal\\w*|mask)\\.uasset$", RegexOptions.IgnoreCase)).OrderBy(p => p.Key, StringComparer.Ordinal).FirstOrDefault();
+                if (one.Value != null) return one;
+                var words = Words(m.Name + "_" + m.Master).Where(w => w.Length > 3).ToList();
+                return new KeyValuePair<string, string>("", m.Others.Where(o => BuiltIn.IsMatch(o) && !Overlay.IsMatch(Path.GetFileName(o)) && !Blank.IsMatch(o)).OrderByDescending(o => words.Any(w => Path.GetFileName(o).ToLowerInvariant().Contains(w))).FirstOrDefault());
+            }
+
+            static KeyValuePair<string, string> Usually(Material m)
+            {
+                if (m.Latest) return Colour5(m);
+                string decal = Picture(m, "Decal Diffuse+Mask"); if (decal != null && m.Chosen.Contains("Decal Diffuse+Mask") && !Blank.IsMatch(decal)) return new KeyValuePair<string, string>("Decal Diffuse+Mask", decal);
                 // Firefighting Simulator says with a switch which of two pictures is used.
                 foreach (var name in new[] { "NRO_Base_Color", "Base Asphalt CA" })
                 {
@@ -1474,10 +1832,89 @@ namespace ModelConverter
                 return null;
             }
 
+            // Train Sim World material parameters identify separate texture roles as well
+            // as game-specific masks. Preserve the latter without inventing shader behaviour.
+            readonly ConcurrentDictionary<string, Lazy<BitmapSource>> extraPictures =
+                new ConcurrentDictionary<string, Lazy<BitmapSource>>(StringComparer.OrdinalIgnoreCase);
+
+            BitmapSource ExtraPicture(string path, bool normal)
+            {
+                return extraPictures.GetOrAdd(path + (normal ? "|normal" : "|raw"), key =>
+                    new Lazy<BitmapSource>(() =>
+                    {
+                        try
+                        {
+                            bool alpha;
+                            var p = game.Texture(path, limit, out alpha, normal);
+                            return p == null ? null : Images.Make(p.Width, p.Height, p.Pixels);
+                        }
+                        catch (Exception e) { if (!Damaged(e) && !(e is IOException)) throw; return null; }
+                    })).Value;
+            }
+
+            BitmapSource ExtraChannel(string path, BitmapSource image, int channel)
+            {
+                return extraPictures.GetOrAdd(path + "|channel" + channel, key =>
+                    new Lazy<BitmapSource>(() =>
+                    {
+                        var p = Images.Pixels(image);
+                        for (int i = 0; i < p.Length; i += 4)
+                        {
+                            p[i] = p[i + 1] = p[i + 2] = p[i + channel];
+                            p[i + 3] = 255;
+                        }
+                        return Images.Make(image.PixelWidth, image.PixelHeight, p);
+                    })).Value;
+            }
+
+            void MoreTextures(string path, Look look)
+            {
+                var m = Open(path, 0);
+                if (m == null) return;
+                string colour = Colour(m).Value;
+                var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var primary = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var item in m.Pictures.Where(p => !string.IsNullOrEmpty(p.Value) && !Blank.IsMatch(p.Value) && !(m.Latest && Laid(m, OverPicture, "/" + Path.GetFileName(p.Value))))
+                    .OrderByDescending(p => m.Chosen.Contains(p.Key))
+                    .ThenByDescending(p => p.Key.StartsWith("BaseTrain", StringComparison.OrdinalIgnoreCase)).ThenBy(p => p.Key, StringComparer.OrdinalIgnoreCase))
+                {
+                    if (look.Image != null && item.Value == colour) continue;
+                    string label = item.Key, role = "source:" + label;
+                    bool detail = Regex.IsMatch(label, "detail|mask|rain|grime|snow|adjust|blend", RegexOptions.IgnoreCase);
+                    bool normal = !Regex.IsMatch(label, "mask", RegexOptions.IgnoreCase) && Regex.IsMatch(label, "normal", RegexOptions.IgnoreCase);
+                    bool packed = Regex.IsMatch(label, "MetalnessRoughnessAO|MRAO", RegexOptions.IgnoreCase) && !detail;
+                    if (normal && !detail) role = "normal";
+                    else if (!detail && !packed && Regex.IsMatch(label, "^(Metallic|Metalness)( Map| Texture)?$", RegexOptions.IgnoreCase)) role = "metallic";
+                    else if (!detail && !packed && Regex.IsMatch(label, "^Roughness( Map| Texture)?$", RegexOptions.IgnoreCase)) role = "roughness";
+                    else if (!detail && !packed && Regex.IsMatch(label, "^(AO|Ambient Occlusion)( Map| Texture)?$", RegexOptions.IgnoreCase)) role = "ao";
+                    else if (!detail && Regex.IsMatch(label, "^(Emissive|Emissive Color|Emission)( Map| Texture)?$", RegexOptions.IgnoreCase)) role = "emissive";
+                    if (!role.StartsWith("source:") && primary.Contains(role)) role = "source:" + label;
+                    if (!used.Add(role + "|" + item.Value)) continue;
+                    var image = ExtraPicture(item.Value, normal);
+                    if (image == null) { Interlocked.Increment(ref model.MissingTextures); continue; }
+                    string name = Path.GetFileNameWithoutExtension(item.Value);
+                    look.Maps.Add(new MaterialTexture { Role = role, Name = name, Image = image });
+                    if (!role.StartsWith("source:")) primary.Add(role);
+                    if (packed)
+                    {
+                        // TSW's explicitly named MRAO maps store metallic, roughness and AO in RGB.
+                        // Retain the original packed texture in addition to the separate channels.
+                        int channel = 2;
+                        foreach (string separate in new[] { "metallic", "roughness", "ao" })
+                        {
+                            if (primary.Add(separate)) look.Maps.Add(new MaterialTexture
+                            { Role = separate, Name = name + "_" + separate, Image = ExtraChannel(item.Value, image, channel) });
+                            channel--;
+                        }
+                    }
+                }
+            }
+
             void Paint(string path, Look look)
             {
                 var m = Open(path, 0);
                 if (m == null) return;
+                if (!Chart(ref m, path)) { look.Hidden = true; return; }
                 string changed = "";
                 if (dyes != null)
                 {
@@ -1507,17 +1944,30 @@ namespace ModelConverter
                     look.Transparent = through;
                     return;
                 }
+                if (m.Garage && m.Master == "M_Only_Decalable") { look.Hidden = true; return; }   // where stickers can go
+                if (m.Garage && Garaged(m, look, through)) return;
                 if (through && Regex.IsMatch(m.Master, "Glass", RegexOptions.IgnoreCase) || (through && m.New && m.Colours.ContainsKey("ColorGlass")))
                 {
                     look.Color = Shown(Colour(m, "Color Glass", "ColorGlass", "Glass Color", "Color", "Tint", "ColorMul") ?? new[] { 0.5, 0.6, 0.62, 1 }, 90);
                     look.Transparent = true;
                     return;
                 }
+                if (m.Trepang && Regex.IsMatch(m.Name + " " + m.Master, "NoDraw|M_Hide\\b", RegexOptions.IgnoreCase)) { look.Hidden = true; return; }
+                if (m.Trepang && m.Master == "M_Master_Generic" && Grain(m, look)) return;
                 var colour = Colour(m);
+                if (m.Voidtrain && Colour(m, "Hair Main Color") != null && Tinted(m, look)) return;
+                if (m.Voidtrain && m.Master == "MM_Characters_Rofleemo_Eye" && Iris(m, look)) return;
+                if (m.Voidtrain && m.Blend == "BLEND_AlphaComposite" && m.Colours.ContainsKey("Color Body")) { look.Color = Shown(Colour(m, "Color Body"), 200); look.Transparent = true; return; }
+                if (m.Voidtrain && Regex.IsMatch(m.Master, "Eyeballs_0", RegexOptions.IgnoreCase) && glow) { look.Hidden = true; return; }   // the shine in front of the eyes
+                if (m.Voidtrain && colour.Value == null) foreach (var k in m.Colours.Keys.Where(k => Regex.IsMatch(k, "dissolve|reflection|speed|rim|SSS|corner|border", RegexOptions.IgnoreCase)).ToList()) m.Colours.Remove(k);
+                if ((m.Trepang || m.Voidtrain || m.Garage) && colour.Value == null) { Plain5(m, look, through || glow || Regex.IsMatch(m.Name, "glass(?!es)|_lens", RegexOptions.IgnoreCase)); return; }
+                if (m.Latest && livery != null && Regex.IsMatch(m.Master, "^M_(Exterior|Bus_Lack|Bus_Laquer)$")) colour = new KeyValuePair<string, string>("", livery);
+                if (m.Latest && m.Pictures.ContainsKey("Black Channel Base")) { look.Layers = m; return; }
+                if (m.Latest && colour.Value == null) { Plain5(m, look, through || glow || Regex.IsMatch(m.Name, "glass(?!es)|_lens", RegexOptions.IgnoreCase)); return; }
                 double[] plain = null;
                 foreach (var name in m.Old ? Plains.Concat(OldPlains) : Plains) if (plain == null && (m.Chosen.Contains(name) || (m.Old && colour.Value == null))) m.Colours.TryGetValue(name, out plain);
-                if (plain != null && (colour.Value == null || Blank.IsMatch(colour.Value))) { look.Color = Shown(plain, through ? (byte)120 : (byte)255); look.Transparent = through; return; }
-                if (colour.Value == null || (Blank.IsMatch(colour.Value) && (m.New || Regex.IsMatch(m.Master, "River|Water|Lake|Ocean", RegexOptions.IgnoreCase))))
+                if (plain != null && !m.Latest && (colour.Value == null || Blank.IsMatch(colour.Value))) { look.Color = Shown(plain, through ? (byte)120 : (byte)255); look.Transparent = through; return; }
+                if (colour.Value == null || (!m.Latest && Blank.IsMatch(colour.Value) && (m.New || Regex.IsMatch(m.Master, "River|Water|Lake|Ocean", RegexOptions.IgnoreCase))))
                 {
                     if (Regex.IsMatch(m.Master, "River|Water|Lake|Ocean", RegexOptions.IgnoreCase)) look.Color = Color.FromRgb(0x4C, 0x6A, 0x70);
                     if (colour.Value == null && Regex.IsMatch(Path.GetFileNameWithoutExtension(path), "glass(?!es)|_lens", RegexOptions.IgnoreCase)) through = true;
@@ -1531,6 +1981,9 @@ namespace ModelConverter
                 if (sheet) look.Sheet = picture;
                 var p = picture.Pixels;
                 look.ImageName = Path.GetFileNameWithoutExtension(colour.Value);
+                var paint = colour.Key == "Color AlphaTintMask" ? Colour(m, "ColorTintValue") : null;   // only where the picture says so
+                if (paint != null) for (int i = 0; i < p.Length; i += 4) for (int c = 0; c < 3; c++) p[i + c] = (byte)(p[i + c] + (Byte(Screen(Light(p[i + c] / 255.0) * paint[2 - c])) - p[i + c]) * p[i + 3] / 255);
+                if (paint != null) { look.ImageName += "_" + string.Join(",", paint).Aggregate(17u, (h, c) => h * 31 + c).ToString("x8"); alpha = false; }
                 bool cut = m.Blend == "BLEND_Masked" || through, clear = false;
                 if (!cut || !alpha) for (int i = 3; i < p.Length; i += 4) p[i] = 255;
                 if (m.Blend == "BLEND_Masked")   // where it's cut away is often said by another picture
@@ -1557,13 +2010,14 @@ namespace ModelConverter
                 bool untinted = m.Pictures.ContainsKey("NRO_Base_Color") && !On(m, "Color Tint Switch");
                 if (colour.Key == "NRO_Base_Color" && colour.Value.EndsWith("_Mask.uasset", StringComparison.OrdinalIgnoreCase))
                     for (int i = 0; i < p.Length; i += 4) for (int c = 0; c < 3; c++) p[i + c] = (byte)(150 + p[i + c] * 105 / 255);   // only the grain of the wood: the colour is the tint
-                var tint = (m.Old ? Tints.Concat(OldTints) : Tints).Where(n => m.Chosen.Contains(n) && !(untinted && n == "Color")).Select(n => Colour(m, n)).FirstOrDefault();
+                var tint = (m.Trepang ? TintsTrepang.Select(n => Colour(m, n)).FirstOrDefault(v => v != null) : m.Garage ? Colour(m, "StartColor", "BaseColor_Tint", "Albedo Tint") : null) ?? (m.Old ? Tints.Concat(OldTints) : Tints).Where(n => m.Chosen.Contains(n) && !(untinted && n == "Color")).Select(n => Colour(m, n)).FirstOrDefault();
                 if (tint != null && tint.Take(3).Any(v => Math.Abs(v - 1) > 0.02) && tint.Take(3).Sum() > 0.03)
                 {
                     var rows = tint.Take(3).Select(v => Enumerable.Range(0, 256).Select(i => Byte(Screen(Light(i / 255.0) * v))).ToArray()).ToArray();
                     for (int i = 0; i < p.Length; i += 4) { p[i] = rows[2][p[i]]; p[i + 1] = rows[1][p[i + 1]]; p[i + 2] = rows[0][p[i + 2]]; }
                     look.ImageName += "_" + string.Join(",", tint).Aggregate(17u, (h, c) => h * 31 + c).ToString("x8");
                 }
+                if (m.Trepang && m.Master == "BaseCharMat") Clothes(m, picture, look);
                 if (colour.Key == "Skin Diffuse") Face(m, picture, look);
                 else if (colour.Key == "Eye Ball Diffuse") Eye(m, picture, look);
                 else if (Picture(m, "TVOA Mask") != null) Fur(m, picture, look);
@@ -1832,6 +2286,50 @@ namespace ModelConverter
                 look.ImageName += "_" + Path.GetFileNameWithoutExtension(body);
             }
 
+            // Voidtrain colours its hair, which is grey in the pictures. The outline of lashes is in the green of another picture.
+            bool Tinted(Material m, Look look)
+            {
+                bool unused; var c = Colour(m, "Hair Main Color"); look.Color = Shown(c);
+                string path = m.Others.FirstOrDefault(o => Regex.IsMatch(o, @"/T_(Head_EL_\d+_M|Char_Hairs_EyeL_\d+_M2)\.uasset$", RegexOptions.IgnoreCase)); bool lashes = path != null;
+                if (path == null) path = Colour(m).Value;
+                var shape = path == null ? null : game.Texture(path, limit, out unused);
+                if (shape == null) return false;
+                var p = shape.Pixels;
+                for (int i = 0; i < p.Length; i += 4)
+                {
+                    int most = lashes ? 255 : Math.Max(p[i], Math.Max(p[i + 1], p[i + 2]));
+                    p[i + 3] = lashes ? p[i + 1] : (byte)255;
+                    p[i] = (byte)(look.Color.B * most / 255); p[i + 1] = (byte)(look.Color.G * most / 255); p[i + 2] = (byte)(look.Color.R * most / 255);
+                }
+                look.Transparent = lashes;
+                look.Image = Images.Make(shape.Width, shape.Height, p);
+                look.ImageName = Path.GetFileNameWithoutExtension(path) + Number(c);
+                return true;
+            }
+
+            // The eyes of its small creatures: the white, then the iris and the pupil, each where a picture of its own says.
+            bool Iris(Material m, Look look)
+            {
+                bool unused; Func<string, string> of = end => m.Others.FirstOrDefault(o => o.EndsWith("Eye_" + end + ".uasset", StringComparison.OrdinalIgnoreCase));
+                string path = of("D"); var eye = path == null ? null : game.Texture(path, limit, out unused);
+                if (eye == null) return false;
+                foreach (var ring in new[] { new KeyValuePair<string, string>("M1", "Mask 1 Color Tint"), new KeyValuePair<string, string>("M2", "Mask 2 Color") })
+                {
+                    var where = of(ring.Key) == null ? null : game.Texture(of(ring.Key), limit, out unused); var c = Colour(m, ring.Value);
+                    if (where == null || c == null) continue;
+                    var to = Shown(c);
+                    for (int i = 0; i < eye.Pixels.Length; i += 4)
+                    {
+                        int much = where.Pixels[Same(eye, where, i / 4) + 2];
+                        eye.Pixels[i] = (byte)((eye.Pixels[i] * (255 - much) + to.B * much) / 255); eye.Pixels[i + 1] = (byte)((eye.Pixels[i + 1] * (255 - much) + to.G * much) / 255); eye.Pixels[i + 2] = (byte)((eye.Pixels[i + 2] * (255 - much) + to.R * much) / 255);
+                    }
+                }
+                for (int i = 3; i < eye.Pixels.Length; i += 4) eye.Pixels[i] = 255;
+                look.Image = Images.Make(eye.Width, eye.Height, eye.Pixels);
+                look.ImageName = m.Name + "_" + Path.GetFileNameWithoutExtension(path);
+                return true;
+            }
+
             void Lashes(Material m, Look look)
             {
                 bool unused;
@@ -1958,7 +2456,7 @@ namespace ModelConverter
             return known;
         }
 
-        Picture Texture(string path, int most, out bool hasAlpha)
+        Picture Texture(string path, int most, out bool hasAlpha, bool normal = false)
         {
             hasAlpha = false;
             var package = Load(path);
@@ -1979,7 +2477,7 @@ namespace ModelConverter
             int levels = r.Int();
             if (levels < 0 || levels > 20) throw new InvalidDataException();
             if (levels == 0 && package.New) return Tiled5(package, r, most, out hasAlpha);
-            if (levels == 0 && package.Homes != null) return Tiled(package, r, kind, most, out hasAlpha);
+            if (levels == 0 && package.Homes != null) return Tiled(package, r, kind, most, out hasAlpha, normal);
             for (int level = 0; level < levels; level++)
             {
                 if (!package.New) r.Flag();
@@ -1995,18 +2493,18 @@ namespace ModelConverter
                     start = 0;
                     if (d == null) continue;   // the largest version is an extra that may not be installed
                 }
-                return Decode(kind, d, start, width, height, out hasAlpha);
+                return Decode(kind, d, start, width, height, out hasAlpha, normal);
             }
             return null;
         }
 
         // Some pictures in the .pak games are kept as small squares with a border round each, zipped one by one, for every size of the picture.
-        Picture Tiled(Package package, Reader r, string kind, int most, out bool hasAlpha)
+        Picture Tiled(Package package, Reader r, string kind, int most, out bool hasAlpha, bool normal = false)
         {
             hasAlpha = false;
             if (r.Int() != 1 || r.Int() != 1) return null;
-            int layers = r.Int();
-            r.Skip(8);
+            int layers = r.Int(), beside = r.Int(), below = r.Int();
+            if (voidtrain && beside > 0 && below > 0 && beside * below > 1) squares[Path.GetFileNameWithoutExtension(package.Path)] = new[] { 1.0 / beside, 1.0 / below, 0, 0 };
             int tile = r.Int(), border = r.Int(), sizes = r.Int(), width = r.Int(), height = r.Int();
             if (layers < 1 || layers > 8 || tile < 8 || tile > 1024 || border < 0 || border > 64 || sizes < 1 || sizes > 20 || width < 1 || height < 1 || width > 16384 || height > 16384) throw new InvalidDataException();
             var lists = new int[3][];
@@ -2024,7 +2522,7 @@ namespace ModelConverter
             for (int i = 0; i < chunks; i++)
             {
                 length[i] = r.Int(); r.Skip(4);
-                for (int j = 0; j < layers; j++) { int at = r.At; r.Skip(3); if (j == 0) packed[i] = r.Data[at]; }
+                for (int j = 0; j < layers; j++) { int at = r.At; r.Skip(voidtrain ? 5 : 3); if (j == 0) packed[i] = r.Data[at]; }
                 bulks[i] = new Bulk(r);
                 if (bulks[i].Here) return null;
             }
@@ -2033,7 +2531,7 @@ namespace ModelConverter
             width = Math.Max(1, width >> size); height = Math.Max(1, height >> size);
             var whole = new Picture { Width = width, Height = height, Pixels = new byte[checked(width * height * 4)] };
             int across = (width + tile - 1) / tile, down = (height + tile - 1) / tile, side = tile + 2 * border, held = -1;
-            byte[] data = null;
+            byte[] data = null; Crunch crunch = null;
             for (int y = 0; y < down; y++)
                 for (int x = 0; x < across; x++)
                 {
@@ -2043,12 +2541,17 @@ namespace ModelConverter
                     int chunk = 0;
                     while (chunk + 1 < chunks && lists[0][chunk + 1] <= at) chunk++;
                     if (at < 0 || at * layers >= lists[2].Length) throw new InvalidDataException();
-                    if (packed[chunk] != 4 && packed[chunk] != 5) return null;
-                    if (held != chunk) { data = Read(package, bulks[chunk]); held = chunk; if (data == null) return null; }
+                    if (packed[chunk] < 4 || packed[chunk] > 6) return null;
+                    if (held != chunk) { data = Read(package, bulks[chunk]); held = chunk; if (data == null) return null; crunch = packed[chunk] == 6 ? new Crunch(data, 0) : null; }
                     int place = (int)at * layers, from = lists[2][place], to = place + 1 < lists[2].Length && (layers > 1 || at + 1 < lists[0][chunk + 1]) ? lists[2][place + 1] : length[chunk];
                     if (from < 0 || to <= from + 2 || to > data.Length) throw new InvalidDataException();
                     byte[] square;
-                    if (packed[chunk] == 4) { square = new byte[to - from]; Buffer.BlockCopy(data, from, square, 0, square.Length); }
+                    if (crunch != null)
+                    {
+                        if (crunch.Width != side || crunch.Height != side || kind != (crunch.Format == 0 ? "PF_DXT1" : "PF_DXT5")) return null;
+                        square = crunch.Blocks(data, from, to - from);
+                    }
+                    else if (packed[chunk] == 4) { square = new byte[to - from]; Buffer.BlockCopy(data, from, square, 0, square.Length); }
                     else
                         using (var zip = new System.IO.Compression.DeflateStream(new MemoryStream(data, from + 2, to - from - 2), System.IO.Compression.CompressionMode.Decompress))
                         {
@@ -2056,7 +2559,7 @@ namespace ModelConverter
                             int n, have = 0;
                             while (have < square.Length && (n = zip.Read(square, have, square.Length - have)) > 0) have += n;
                         }
-                    var piece = Decode(kind, square, 0, side, side, out hasAlpha);
+                    var piece = Decode(kind, square, 0, side, side, out hasAlpha, normal);
                     if (piece == null) return null;
                     int wide = Math.Min(tile, width - x * tile), high = Math.Min(tile, height - y * tile);
                     for (int row = 0; row < high; row++) Buffer.BlockCopy(piece.Pixels, ((row + border) * side + border) * 4, whole.Pixels, ((y * tile + row) * width + x * tile) * 4, wide * 4);
@@ -2064,7 +2567,7 @@ namespace ModelConverter
             return whole;
         }
 
-        static Picture Decode(string kind, byte[] d, int start, int width, int height, out bool hasAlpha)
+        static Picture Decode(string kind, byte[] d, int start, int width, int height, out bool hasAlpha, bool normal = false)
         {
             hasAlpha = kind == "PF_DXT5" || kind == "PF_DXT3" || kind == "PF_BC7" || kind == "PF_B8G8R8A8" || kind == "PF_DXT1";
             var picture = new Picture { Width = width, Height = height, Pixels = new byte[checked(width * height * 4)] };
@@ -2078,10 +2581,17 @@ namespace ModelConverter
                 case "PF_DXT5": need(16L * blocks); Dds.Blocks(d, start, width, height, "DXT5", p); break;
                 case "PF_BC7": need(16L * blocks); Bc7.Decode(d, start, width, height, p); break;
                 case "PF_BC4": need(8L * blocks); Bc7.Grey(d, start, width, height, 8, false, p); break;
-                case "PF_BC5": need(16L * blocks); Bc7.Grey(d, start, width, height, 16, false, p); break;
+                case "PF_BC5": need(16L * blocks); if (normal) Bc7.Normal(d, start, width, height, p); else Bc7.Grey(d, start, width, height, 16, false, p); break;
                 case "PF_B8G8R8A8": need(p.Length); Buffer.BlockCopy(d, start, p, 0, p.Length); break;
                 case "PF_G8": need(width * height); for (int i = 0; i < width * height; i++) { p[4 * i] = p[4 * i + 1] = p[4 * i + 2] = d[start + i]; p[4 * i + 3] = 255; } break;
                 default: return null;
+            }
+            if (normal)
+            {
+                if (kind == "PF_BC4" || kind == "PF_G8") return null;
+                // Unreal's DirectX tangent normals use the opposite green direction to Blender.
+                for (int i = 0; i < p.Length; i += 4) { p[i + 1] = (byte)(255 - p[i + 1]); p[i + 3] = 255; }
+                hasAlpha = false;
             }
             return picture;
         }

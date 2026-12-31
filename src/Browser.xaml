@@ -50,6 +50,9 @@
           <TextBox x:Name="Search" Padding="8,0" VerticalContentAlignment="Center" BorderBrush="#7C8A83" Background="#FFFFFF" AutomationProperties.Name="Search models"/>
           <TextBlock x:Name="SearchHint" Text="Search models" Foreground="{StaticResource Muted}" Margin="11,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
         </Grid>
+        <Border x:Name="Protected" DockPanel.Dock="Top" Background="#F6EFD9" BorderBrush="#D9C98F" BorderThickness="1" CornerRadius="4" Padding="9,6" Margin="0,0,0,6" Visibility="Collapsed">
+          <TextBlock x:Name="ProtectedText" FontSize="12.5" TextWrapping="Wrap" Foreground="#4A3F1A"/>
+        </Border>
         <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
           <Button x:Name="ClearButton" DockPanel.Dock="Right" Style="{StaticResource Btn}" Padding="12,5" Content="Clear"/>
           <Button x:Name="AllButton" DockPanel.Dock="Right" Style="{StaticResource Btn}" Padding="12,5" Content="Tick all" Margin="0,0,6,0"/>

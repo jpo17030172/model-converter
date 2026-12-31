@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -108,28 +109,39 @@ namespace ModelConverter
         static int Index(string text, int count) { int i = int.Parse(text, Inv); return i < 0 ? count + i : i - 1; }
 
         // Writes <file>.obj, its .mtl, and the pictures in a "textures" folder beside them.
-        public static void Write(ModelData model, string file)
+        public static Dictionary<string, Dictionary<string, string>> Write(ModelData model, string file)
         {
             string folder = Path.GetDirectoryName(file), name = Path.GetFileNameWithoutExtension(file);
-            string mtlName = name.Replace(' ', '_') + ".mtl";   // many programs can't read spaces here
+            // Some OBJ readers cannot handle spaces in material-library filenames. Keep distinct
+            // names distinct even when replacing spaces or punctuation.
+            string stem = SafeStem(name);
+            stem = ExportPaths.Compact(stem, ExportPaths.NameLimit(folder, ".textures.json"),
+                string.Equals(stem, name, StringComparison.Ordinal) ? null : name);
+            string mtlName = stem + ".mtl";
             Directory.CreateDirectory(folder);
             var mtl = new StringBuilder("# Model Converter\r\n");
-            using (var obj = new StreamWriter(file)) Write(model, folder, obj, mtl, "# Model Converter\r\nmtllib " + mtlName + "\r\no " + name.Replace(' ', '_') + "\r\n");
+            var maps = new Dictionary<string, Dictionary<string, string>>();
+            using (var obj = new StreamWriter(file)) Write(model, folder, obj, mtl, "# Model Converter\r\nmtllib " + mtlName + "\r\no " + name.Replace(' ', '_') + "\r\n", maps);
             File.WriteAllText(Path.Combine(folder, mtlName), mtl.ToString());
+            File.WriteAllText(Path.Combine(folder, stem + ".textures.json"), new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(maps));
+            return maps;
         }
 
-        static void Write(ModelData model, string folder, TextWriter obj, StringBuilder mtl, string start)
+        static void Write(ModelData model, string folder, TextWriter obj, StringBuilder mtl, string start, Dictionary<string, Dictionary<string, string>> maps)
         {
             obj.Write(start);
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var pictures = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var pictures = new Dictionary<BitmapSource, string>();
             var v = new Pool(obj, "v");
             var vt = new Pool(obj, "vt");
             var vn = new Pool(obj, "vn");
             foreach (var part in model.Parts)
             {
-                string clean = Regex.Replace(part.Material, @"[^\w\-.]", "_"), material = clean;
+                string clean = SafeStem(part.Material);
+                if (clean.Length > 48) clean = ExportPaths.Compact(clean, 48, part.Material);
+                string material = clean;
                 for (int i = 2; !names.Add(material); i++) material = clean + "_" + i;
+                var textures = new Dictionary<string, string>();
                 mtl.Append("\r\nnewmtl " + material + "\r\n");
                 if (part.Image == null)
                 {
@@ -138,17 +150,32 @@ namespace ModelConverter
                 }
                 else
                 {
-                    string pictureName = part.ImageName == null ? material : Regex.Replace(part.ImageName, @"[^\w\-.]", "_"), picture = "textures/" + pictureName + ".png";
-                    if (pictures.Add(pictureName))
-                    {
-                        Directory.CreateDirectory(Path.Combine(folder, "textures"));
-                        var encoder = new PngBitmapEncoder();
-                        encoder.Frames.Add(BitmapFrame.Create(part.Image));
-                        using (var stream = File.Create(Path.Combine(folder, "textures", pictureName + ".png"))) encoder.Save(stream);
-                    }
+                    string picture = SavePicture(folder, part.ImageName ?? material, part.Image, pictures);
                     mtl.Append("Kd 1 1 1\r\nmap_Kd " + picture + "\r\n");
-                    if (part.Transparent) mtl.Append("map_d " + picture + "\r\n");
+                    textures["baseColor"] = picture;
+                    if (part.Transparent)
+                    {
+                        var alpha = AlphaPicture(part.Image);
+                        string mask = SavePicture(folder, (part.ImageName ?? material) + "_opacity", alpha, pictures);
+                        mtl.Append("map_d " + picture + "\r\n");   // Blender reads the alpha of this one, and the mask has none
+                        textures["opacity"] = mask;
+                    }
                 }
+                foreach (var map in part.TextureMaps.Where(t => t.Image != null && !string.IsNullOrEmpty(t.Role)))
+                {
+                    if (textures.ContainsKey(map.Role)) continue;
+                    string picture = SavePicture(folder, map.Name ?? material + "_" + map.Role, map.Image, pictures);
+                    textures[map.Role] = picture;
+                    switch (map.Role)
+                    {
+                        case "normal": mtl.Append("norm " + picture + "\r\n"); break;
+                        case "metallic": mtl.Append("map_Pm " + picture + "\r\n"); break;
+                        case "roughness": mtl.Append("map_Pr " + picture + "\r\n"); break;
+                        case "emissive": mtl.Append("Ke 1 1 1\r\nmap_Ke " + picture + "\r\n"); break;
+                        default: mtl.Append("# Texture " + SafeStem(map.Role) + " " + picture + "\r\n"); break;
+                    }
+                }
+                if (textures.Count > 0) maps[material] = textures;
 
                 var faces = new StringBuilder("usemtl " + material + "\r\n");
                 var corners = new string[part.Points.Count];
@@ -171,6 +198,61 @@ namespace ModelConverter
                 obj.Write(faces);
             }
         }
+
+        static BitmapSource AlphaPicture(BitmapSource image)
+        {
+            var converted = image.Format == PixelFormats.Bgra32 ? image : new FormatConvertedBitmap(image, PixelFormats.Bgra32, null, 0);
+            var p = Images.Pixels(converted);
+            for (int i = 0; i < p.Length; i += 4) { p[i] = p[i + 1] = p[i + 2] = p[i + 3]; p[i + 3] = 255; }
+            return Images.Make(image.PixelWidth, image.PixelHeight, p);
+        }
+
+        // Content-specific names prevent one livery or another model in a batch from replacing
+        // a different picture that has the same in-game name. Never overwrite an edited file.
+        static string SavePicture(string folder, string name, BitmapSource image, Dictionary<BitmapSource, string> known)
+        {
+            string relative;
+            if (known.TryGetValue(image, out relative)) return relative;
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(image));
+            byte[] bytes;
+            using (var stream = new MemoryStream()) { encoder.Save(stream); bytes = stream.ToArray(); }
+            string textureFolder = Path.Combine(folder, "textures");
+            Directory.CreateDirectory(textureFolder);
+            string hash = ExportPaths.Hash(bytes);
+            int limit = ExportPaths.NameLimit(textureFolder, ".png");
+            for (int i = 1; ; i++)
+            {
+                string suffix = i == 1 ? "" : "_" + i;
+                string stem = ExportPaths.WithHash(SafeStem(name), limit - suffix.Length, hash);
+                relative = "textures/" + stem + suffix + ".png";
+                string path = Path.Combine(folder, relative.Replace('/', Path.DirectorySeparatorChar));
+                FileStream output;
+                try { output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None); }
+                catch (IOException)
+                {
+                    if (!File.Exists(path)) throw;
+                    if (new FileInfo(path).Length == bytes.Length && File.ReadAllBytes(path).SequenceEqual(bytes)) break;
+                    continue;
+                }
+                // A write failure (for example a full disk) is an export error, not a name conflict.
+                using (output) output.Write(bytes, 0, bytes.Length);
+                break;
+            }
+            known[image] = relative;
+            return relative;
+        }
+
+        static string SafeStem(string name)
+        {
+            string stem = Regex.Replace(name ?? "", @"[^A-Za-z0-9_\-.]", "_").Trim('.');
+            if (stem.Length > 64) stem = stem.Substring(0, 64).TrimEnd('.');
+            // Windows device names are reserved, even when followed by an extension.
+            if (stem.Length == 0 || Regex.IsMatch(stem, @"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)", RegexOptions.IgnoreCase))
+                stem = "_" + stem;
+            return stem;
+        }
+
 
         // Writes each distinct value once, so faces that touch share their corners.
         class Pool

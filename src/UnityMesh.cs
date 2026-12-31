@@ -29,7 +29,7 @@ namespace ModelConverter
             return pieces;
         }
 
-        static float Half(byte[] d, int p)
+        public static float Half(byte[] d, int p)
         {
             int h = d[p] | d[p + 1] << 8, e = (h >> 10) & 31, m = h & 1023;
             double v = e == 0 ? m * Math.Pow(2, -24) : e == 31 ? 0 : (1 + m / 1024.0) * Math.Pow(2, e - 15);
@@ -118,7 +118,7 @@ namespace ModelConverter
             return m;
         }
 
-        class Packed
+        public class Packed
         {
             public readonly int Number; readonly float range, start; readonly byte[] d; readonly int at, size, bits;
             public Packed(UnityReader r, bool ranged)
@@ -142,7 +142,7 @@ namespace ModelConverter
             public float Real(int i) { return bits == 0 ? start : (float)(start + (double)Whole(i) * range / (Math.Pow(2, bits) - 1)); }
         }
 
-        void Unpack(Packed[] p, uint uvs)
+        public void Unpack(Packed[] p, uint uvs)
         {
             Vertices = p[0].Number / 3;
             Points = new float[Vertices * 3]; for (int i = 0; i < Points.Length; i++) Points[i] = p[0].Real(i);

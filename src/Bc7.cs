@@ -141,6 +141,40 @@ namespace ModelConverter
         }
 
         // BC4: grey, the same in every colour. "stride" is 16 to read just the first half of each BC5 block.
+        // BC5 stores two independent BC4 channels. Reconstruct the positive normal Z
+        // component; the caller converts Unreal's green channel to Blender's convention.
+        public static void Normal(byte[] data, int start, int width, int height, byte[] pixels)
+        {
+            int across = (width + 3) / 4;
+            Parallel.For(0, (height + 3) / 4, by =>
+            {
+                var red = new int[16]; var green = new int[16]; var steps = new int[8];
+                for (int bx = 0; bx < across; bx++)
+                {
+                    int at = start + (by * across + bx) * 16;
+                    Channel(data, at, red, steps); Channel(data, at + 8, green, steps);
+                    for (int i = 0; i < 16; i++)
+                    {
+                        int x = bx * 4 + (i & 3), y = by * 4 + (i >> 2);
+                        if (x >= width || y >= height) continue;
+                        int to = (y * width + x) * 4;
+                        double nx = red[i] / 127.5 - 1, ny = green[i] / 127.5 - 1;
+                        pixels[to] = (byte)Math.Round(127.5 + 127.5 * Math.Sqrt(Math.Max(0, 1 - nx * nx - ny * ny)));
+                        pixels[to + 1] = (byte)green[i]; pixels[to + 2] = (byte)red[i]; pixels[to + 3] = 255;
+                    }
+                }
+            });
+        }
+
+        static void Channel(byte[] data, int at, int[] values, int[] steps)
+        {
+            int a = steps[0] = data[at], b = steps[1] = data[at + 1];
+            for (int i = 1; i < 7; i++) steps[i + 1] = a > b ? ((7 - i) * a + i * b) / 7 : i < 5 ? ((5 - i) * a + i * b) / 5 : i == 5 ? 0 : 255;
+            ulong picks = 0;
+            for (int i = 0; i < 6; i++) picks |= (ulong)data[at + 2 + i] << (8 * i);
+            for (int i = 0; i < 16; i++) values[i] = steps[(int)(picks >> (3 * i)) & 7];
+        }
+
         public static void Grey(byte[] data, int start, int width, int height, int stride, bool signed, byte[] pixels)
         {
             int across = (width + 3) / 4;

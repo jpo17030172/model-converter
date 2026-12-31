@@ -131,6 +131,7 @@ namespace ModelConverter
             ClearView("Choose a model from the list to see it here.");
             Get<TreeView>("Folders").Items.Clear();
             Filter();
+            Get<UIElement>("Protected").Visibility = Visibility.Collapsed;
             Get<TextBlock>("ListMessage").Text = "Looking for models…";
 
             Library found;
@@ -143,6 +144,9 @@ namespace ModelConverter
             foreach (var entry in found.Models) entry.PropertyChanged += (s, e) => { if (!bulk) UpdateExport(); };
             BuildFolders();
             Filter();
+            // When nothing at all is listed, the message in the empty list says it.
+            Get<UIElement>("Protected").Visibility = App.Shown(found.ProtectedModels > 0 && found.Models.Count > 0);
+            Get<TextBlock>("ProtectedText").Text = Plural(found.ProtectedModels) + (found.ProtectedModels == 1 ? " is" : " are") + " left out. The makers of some add-ons protected their models, so they can't be opened here.";
         }
 
         void BuildFolders()
@@ -207,7 +211,8 @@ namespace ModelConverter
             if (library != null && all.Count == 0)
             {
                 message = "No " + (game.format == ".json" ? "" : game.format + " or .obj ") + "models were found in this folder.";
-                if (library.UnreadArchives.Count > 0)
+                if (library.ProtectedModels > 0) message = Plural(library.ProtectedModels) + (library.ProtectedModels == 1 ? " was" : " were") + " found in this folder, but the makers protected " + (library.ProtectedModels == 1 ? "it" : "them") + ", so there is nothing that can be opened here.";
+                else if (library.UnreadArchives.Count > 0)
                     message += "\n\nIt has " + string.Join(" and ", library.UnreadArchives.Select(a => a.Value + " " + a.Key + (a.Value == 1 ? " archive" : " archives")))
                              + ", which Model Converter can't open yet. Unpack them first, then choose the unpacked folder.";
             }
@@ -309,6 +314,7 @@ namespace ModelConverter
             if (library == null) return;   // the window was closed
             SetExporting(false);
             if (exporter.Incomplete > 0) result += " " + Plural(exporter.Incomplete) + " had damaged parts, which were left out.";
+            if (exporter.MissingTextures > 0) result += " " + exporter.MissingTextures.ToString("N0") + " texture reference(s) could not be read.";
             if (exporter.Problems.Count > 0) result += " " + Plural(exporter.Problems.Count) + " couldn't be exported.";
             status.Text = result;
             if (exporter.Problems.Count > 0)

@@ -13,7 +13,7 @@ namespace ModelConverter
     // Saves chosen models as .obj, or as .blend by running Blender in the background.
     public class Exporter
     {
-        public int Saved, Incomplete;
+        public int Saved, Incomplete, MissingTextures;
         public readonly List<string> Problems = new List<string>();
 
         readonly Library library;
@@ -32,8 +32,21 @@ namespace ModelConverter
         // Exports keep the folder layout shown in the explorer, so models with the same name don't collide.
         public static string Target(ModelEntry entry, string destination, string extension)
         {
-            var parts = (entry.Folder + "/" + entry.Name).Split('/').Where(p => p != "").Select(SafeName);
-            return Path.Combine(destination, string.Join("\\", parts)) + extension;
+            string root = Path.GetFullPath(destination);
+            var parts = (entry.Folder ?? "").Split('/').Where(p => p != "").Select(SafeName).ToArray();
+            string folder = parts.Length == 0 ? root : Path.Combine(root, string.Join("\\", parts));
+            bool shortened = folder.Length > 200 || parts.Any(p => p.Length > 100);
+            if (shortened)
+            {
+                // Keep a stable group for the original folder when there is room. Otherwise
+                // write directly in the destination, with its original path hashed into the name.
+                string group = Path.Combine(root, ExportPaths.Compact("models", 38, entry.Folder ?? ""));
+                folder = group.Length <= 200 ? group : root;
+            }
+            string name = SafeName(entry.Name ?? "model");
+            string distinct = shortened || name != entry.Name ? (entry.Folder + "/" + entry.Name) : null;
+            int limit = Math.Min(80, ExportPaths.NameLimit(folder, extension == ".obj" ? ".textures.json" : extension));
+            return Path.Combine(folder, ExportPaths.Compact(name, limit, distinct)) + extension;
         }
 
         // Archive entries can be called anything, including "..".
@@ -45,8 +58,9 @@ namespace ModelConverter
 
         ModelData Load(ModelEntry entry)
         {
-            var model = library.Load(entry);
+            var model = library.Load(entry, true);
             if (model.Missing > 0) Incomplete++;
+            MissingTextures += model.MissingTextures;
             return model;
         }
 
@@ -75,7 +89,7 @@ namespace ModelConverter
             Directory.CreateDirectory(work);
             try
             {
-                var jobs = new List<Dictionary<string, string>>();
+                var jobs = new List<Dictionary<string, object>>();
                 var ready = new List<ModelEntry>();
                 for (int i = 0; i < entries.Count; i++)
                 {
@@ -85,9 +99,9 @@ namespace ModelConverter
                     Try(entry, () =>
                     {
                         // Named after the model, because Blender names the object after the file's contents.
-                        string obj = Path.Combine(work, ready.Count.ToString(), SafeName(entry.Name) + ".obj");
-                        ObjFormat.Write(Load(entry), obj);
-                        jobs.Add(new Dictionary<string, string> { { "obj", obj }, { "blend", Path.Combine(work, ready.Count + ".blend") } });
+                        string obj = Target(new ModelEntry { Name = entry.Name, Folder = "" }, Path.Combine(work, ready.Count.ToString()), ".obj");
+                        var textures = ObjFormat.Write(Load(entry), obj);
+                        jobs.Add(new Dictionary<string, object> { { "obj", obj }, { "blend", Path.Combine(work, ready.Count + ".blend") }, { "textures", textures } });
                         ready.Add(entry);
                     });
                 }
@@ -101,7 +115,7 @@ namespace ModelConverter
 
                 for (int i = 0; i < ready.Count; i++)
                 {
-                    string made = jobs[i]["blend"];
+                    string made = (string)jobs[i]["blend"];
                     var entry = ready[i];
                     Try(entry, () =>
                     {
@@ -183,7 +197,7 @@ namespace ModelConverter
             catch (Exception e) { Problems.Add(entry.Name + ": " + e.Message.Trim()); }
         }
 
-        const string Script = @"import bpy, json, sys, traceback
+        const string Script = @"import bpy, json, sys, traceback, os
 
 with open(sys.argv[sys.argv.index('--') + 1], encoding='utf-8') as f:
     jobs = json.load(f)
@@ -194,6 +208,57 @@ for i, job in enumerate(jobs):
         bpy.ops.wm.read_factory_settings(use_empty=True)
         bpy.context.preferences.filepaths.save_version = 0
         bpy.ops.wm.obj_import(filepath=job['obj'])
+        packed_images = []
+        loaded = {}
+        for material_name, maps in job.get('textures', {}).items():
+            material = bpy.data.materials.get(material_name)
+            if material is None:
+                raise RuntimeError('Exported material not found: ' + material_name)
+            material.use_nodes = True
+            tree = material.node_tree
+            shader = next((n for n in tree.nodes if n.type == 'BSDF_PRINCIPLED'), None)
+            if shader is None:
+                raise RuntimeError('Missing Principled shader: ' + material_name)
+            saved_maps = {}
+            sockets = {'baseColor': 'Base Color', 'opacity': 'Alpha', 'roughness': 'Roughness',
+                       'metallic': 'Metallic', 'emissive': 'Emission Color'}
+            for role, relative in maps.items():
+                path = os.path.join(os.path.dirname(job['obj']), relative)
+                colour = role in ('baseColor', 'emissive')
+                key = (os.path.normcase(os.path.abspath(path)), colour)
+                image = loaded.get(key)
+                if image is None:
+                    if not os.path.isfile(path):
+                        raise RuntimeError('Missing exported texture: ' + relative)
+                    image = bpy.data.images.load(path, check_existing=False)
+                    image.colorspace_settings.name = 'sRGB' if colour else 'Non-Color'
+                    if min(image.size) < 1:
+                        raise RuntimeError('Unreadable exported texture: ' + relative)
+                    image.pack()
+                    if not image.packed_file:
+                        raise RuntimeError('Could not pack texture: ' + relative)
+                    image.use_fake_user = True
+                    packed_images.append(image)
+                    loaded[key] = image
+                saved_maps[role] = image.name
+                if role not in sockets and role != 'normal':
+                    continue  # AO and game-specific source masks are kept for editing
+                node = tree.nodes.new('ShaderNodeTexImage')
+                node.image = image
+                node.label = role
+                if max(image.size) <= 128:
+                    node.interpolation = 'Closest'
+                node.location = (-650, 300 - 260 * len(saved_maps))
+                if role == 'normal':
+                    normal = tree.nodes.new('ShaderNodeNormalMap')
+                    normal.location = (-300, node.location.y)
+                    tree.links.new(node.outputs['Color'], normal.inputs['Color'])
+                    tree.links.new(normal.outputs['Normal'], shader.inputs['Normal'])
+                else:
+                    tree.links.new(node.outputs['Color'], shader.inputs[sockets[role]])
+                    if role == 'emissive':
+                        shader.inputs['Emission Strength'].default_value = 1.0
+            material['ModelConverter textures'] = json.dumps(saved_maps, ensure_ascii=False)
         for material in bpy.data.materials:
             tree = material.node_tree
             if not tree:
@@ -204,12 +269,14 @@ for i, job in enumerate(jobs):
                     continue
                 if max(node.image.size) <= 128:
                     node.interpolation = 'Closest'  # keep pixel art sharp
-                if shader and any(l.to_socket == shader.inputs['Base Color'] for l in node.outputs['Color'].links):
+                if shader and not shader.inputs['Alpha'].is_linked and any(l.to_socket == shader.inputs['Base Color'] for l in node.outputs['Color'].links):
                     tree.links.new(node.outputs['Alpha'], shader.inputs['Alpha'])
             for node in list(tree.nodes):  # the importer's separate alpha texture is no longer connected
                 if node.type == 'TEX_IMAGE' and not any(s.links for s in node.outputs):
                     tree.nodes.remove(node)
         bpy.ops.file.pack_all()  # keep the textures inside the .blend
+        if any(not image.packed_file for image in packed_images):
+            raise RuntimeError('One or more textures were not packed')
         bpy.ops.wm.save_as_mainfile(filepath=job['blend'])
     except Exception:
         traceback.print_exc()

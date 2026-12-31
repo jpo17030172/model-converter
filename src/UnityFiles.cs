@@ -7,8 +7,8 @@ using System.Threading;
 
 namespace ModelConverter
 {
-    // Reads the files the Unity engine (version 2021.3) keeps its things in: loose ones (level3, sharedassets2.assets) and
-    // .bundle archives, which hold several such files in LZ4-packed blocks.
+    // Reads the files the Unity engine (versions 2020.3 and 2021.3) keeps its things in: loose ones (level3, sharedassets2.assets) and
+    // .bundle archives, which hold several such files in packed blocks.
     abstract class UnityStore
     {
         public abstract byte[] Read(long at, int size);
@@ -68,7 +68,7 @@ namespace ModelConverter
                 p += 8;
                 int small = Big(h, p), large = Big(h, p + 4), flags = Big(h, p + 8); p += 12;
                 if (version >= 7) p = (p + 15) & ~15;
-                if (large < 0 || large > 1 << 28 || (flags & 63) == 1) throw new InvalidDataException();
+                if (large < 0 || large > 1 << 28) throw new InvalidDataException();
                 bool last = (flags & 0x80) != 0;
                 var info = Unpack(disk.Read(last ? length - small : p, small), large, flags & 63);
                 long at = last ? p : p + small;
@@ -96,6 +96,7 @@ namespace ModelConverter
         static byte[] Unpack(byte[] from, int size, int kind)
         {
             if (kind == 0) { if (from.Length != size) throw new InvalidDataException(); return from; }
+            if (kind == 1) return Lzma.Unpack(from, size);
             if (kind != 2 && kind != 3) throw new InvalidDataException();
             var to = new byte[size]; CallOfDutyWw2.Lz4.Unpack(from, 0, from.Length, to, 0, size); return to;
         }
@@ -158,6 +159,7 @@ namespace ModelConverter
     class UnityFile
     {
         public string Name;
+        public bool Old;   // version 2020.3, not 2021.3
         public UnityStore Store;
         public string[] Others;
         public long[] Ids, Starts; public int[] Sizes; public byte[] Kinds;   // sorted by id; kinds above 254 are 255
@@ -174,7 +176,8 @@ namespace ModelConverter
             if (size < 0 || size > 1 << 29) throw new InvalidDataException();
             var b = store.Read(48, size); int p = 0;
             while (b[p] != 0) p++;
-            if (!Encoding.ASCII.GetString(b, 0, p).StartsWith("2021.3")) throw new InvalidDataException();   // where things are differs between versions
+            string made = Encoding.ASCII.GetString(b, 0, p); Old = !made.StartsWith("2021.3");   // where things are differs between versions
+            if (Old && !made.StartsWith("2020.3") && made != "0.0.0") throw new InvalidDataException();   // Two Point Campus leaves the version out of its bundles
             var r = new UnityReader(b, 0); r.P = p + 5; bool trees = r.B() != 0;
             var types = new int[r.Count(23)];
             for (int i = 0; i < types.Length; i++)

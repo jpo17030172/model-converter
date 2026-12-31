@@ -10,7 +10,7 @@ using System.Windows.Media.Media3D;
 
 namespace ModelConverter
 {
-    // Games made with Unreal Engine 5.2, like RoboCop: Rogue City, and 5.4 ("Late"), like Firefighting Simulator - Ignite. The archives are nearly the same as in 4.27, but values are stored
+    // Games made with Unreal Engine 5.2, like RoboCop: Rogue City, 5.4 ("Late"), like Firefighting Simulator - Ignite, and 5.6 ("Latest"), like Fernbus Simulator. The archives are nearly the same as in 4.27, but values are stored
     // without their names, so where each one is has to be known here, and most shapes have a finer version called "Nanite".
     public partial class Unreal
     {
@@ -68,12 +68,12 @@ namespace ModelConverter
             }
         }
 
-        Package Parse5(string path, byte[] d, bool late)
+        Package Parse5(string path, byte[] d, bool late, bool latest)
         {
             Func<int, int> num = p => BitConverter.ToInt32(d, p);
-            int head = num(4), hashesAt = num(24), importsAt = num(28), thingsAt = num(32), stepsAt = num(36), graphAt = num(40), at = late ? 52 : 44;
+            int head = num(4), hashesAt = num(24), importsAt = num(28), thingsAt = num(32), stepsAt = num(36), graphAt = num(40), at = latest ? 60 : late ? 52 : 44;
             if (num(0) != 0 || hashesAt < at || importsAt < hashesAt || thingsAt < importsAt || stepsAt < thingsAt || graphAt < stepsAt || head < graphAt || head > d.Length) throw new InvalidDataException();
-            var package = new Package { Path = path, Data = d, New = true, Late = late, Names = Batch(d, ref at), Imports = new ulong[(thingsAt - importsAt) / 8], Things = new Thing[(stepsAt - thingsAt) / Row] };
+            var package = new Package { Path = path, Data = d, New = true, Late = late, Latest = latest, Names = Batch(d, ref at), Imports = new ulong[(thingsAt - importsAt) / 8], Things = new Thing[(stepsAt - thingsAt) / Row] };
             if (late) { long fill = BitConverter.ToInt64(d, at); if (fill < 0 || fill > 64) throw new InvalidDataException(); at += 8 + (int)fill; }
             long size = BitConverter.ToInt64(d, at);
             if (size < 0 || at + 8 + size > hashesAt) throw new InvalidDataException();
@@ -87,12 +87,60 @@ namespace ModelConverter
                 string kind;
                 scripts.TryGetValue(BitConverter.ToUInt64(d, p + 32), out kind);
                 package.Things[i] = new Thing { Name = Name(package.Names, num(p + 16), num(p + 20)), Kind = kind ?? "", Size = checked((int)BitConverter.ToInt64(d, p + 8)), Id = BitConverter.ToUInt64(d, p + 56) };
-                if (late) { package.Things[i].At = checked(head + (int)BitConverter.ToInt64(d, p) + 4); package.Things[i].Size -= 4; }
+                if (late) { int fore = latest ? 0 : 4; package.Things[i].At = checked(head + (int)BitConverter.ToInt64(d, p) + fore); package.Things[i].Size -= fore; }
             }
             if (!late) for (int p = stepsAt, from = head; p + 8 <= graphAt; p += 8)
                 if (num(p + 4) == 1) { var thing = package.Things[num(p)]; thing.At = from; from = checked(from + thing.Size); }
             ulong[] list;
             package.Needs = needs.TryGetValue(path, out list) ? list : new ulong[0];
+            return package;
+        }
+
+        // The same things as they are in a .pak: what a package holds and needs is written out in tables, and the objects follow in a file of their own.
+        static Package ParsePlain5(string path, byte[] d, byte[] more)
+        {
+            var r = new Reader(d, 8, null);
+            for (int i = 0; i < 5; i++) if (r.Int() != 0) throw new InvalidDataException();   // versions, which finished games leave out
+            int head = r.Int();
+            r.Text();
+            if ((r.Int() & 0x2000) == 0) throw new InvalidDataException();   // only values without names
+            int nameCount = r.Int(), namesAt = r.Int();
+            r.Skip(16);
+            int thingCount = r.Int(), thingsAt = r.Int(), importCount = r.Int(), importsAt = r.Int();
+            if (head != d.Length || namesAt < 100 || nameCount < 0 || nameCount > d.Length || importCount < 0 || thingCount < 0 || importsAt < 0 || thingsAt < 0 || importsAt + 32L * importCount > d.Length || thingsAt + 96L * thingCount > d.Length) throw new InvalidDataException();
+            Func<int, int> num = p => BitConverter.ToInt32(d, p);
+            var package = new Package { Path = path, Data = d, New = true, BulkAt = d.Length, Names = new string[nameCount], Imports = new ulong[importCount], Things = new Thing[thingCount], Places = new string[importCount], Needs = new ulong[0], Bulks = new Bulk[0], Hashes = new ulong[0] };
+            r.At = namesAt;
+            for (int i = 0; i < nameCount; i++) { package.Names[i] = r.Text(); r.Int(); }
+            var kinds = new string[importCount];
+            for (int i = 0; i < importCount; i++)
+            {
+                package.Imports[i] = ulong.MaxValue;
+                kinds[i] = Name(package.Names, num(importsAt + 32 * i + 20), num(importsAt + 32 * i + 24));
+                int top = i;
+                for (int steps = 0, up; (up = num(importsAt + 32 * top + 16)) < 0 && -up <= importCount && steps < 20; steps++) top = -up - 1;
+                package.Places[i] = Name(package.Names, num(importsAt + 32 * top + 20), num(importsAt + 32 * top + 24));
+            }
+            for (int i = 0, p = thingsAt; i < thingCount; i++, p += 96)
+            {
+                int kind = num(p);
+                package.Things[i] = new Thing { Name = Name(package.Names, num(p + 16), num(p + 20)), Kind = kind < 0 && -kind <= importCount ? kinds[-kind - 1] : "", Size = checked((int)BitConverter.ToInt64(d, p + 28)), At = checked((int)BitConverter.ToInt64(d, p + 36)), Id = ulong.MaxValue };
+            }
+            // Where the large data is that may be kept in a file of its own.
+            int bulkAt = num(namesAt - 4);
+            if (bulkAt > 0)
+            {
+                int count = num(bulkAt + 4);
+                if (num(bulkAt) != 1 || count < 0 || bulkAt + 8 + 44L * count > d.Length) throw new InvalidDataException();
+                package.Bulks = new Bulk[count];
+                for (int i = 0, p = bulkAt + 8; i < count; i++, p += 44) package.Bulks[i] = new Bulk { At = BitConverter.ToInt64(d, p + 4), Size = BitConverter.ToInt64(d, p + 20), Flags = num(p + 40) };
+            }
+            if (more != null)
+            {
+                package.Data = new byte[checked(d.Length + more.Length)];
+                Buffer.BlockCopy(d, 0, package.Data, 0, d.Length);
+                Buffer.BlockCopy(more, 0, package.Data, d.Length, more.Length);
+            }
             return package;
         }
 
@@ -102,6 +150,7 @@ namespace ModelConverter
             string path;
             if (link is string) return called.TryGetValue((string)link, out path) ? path : null;
             int index = link is Link ? ((Link)link).Index : 0;
+            if (package.Places != null) return index < 0 && -index <= package.Places.Length && called.TryGetValue(package.Places[-index - 1], out path) ? path : null;
             if (index >= 0 || -index > package.Imports.Length) return null;
             ulong id = package.Imports[-index - 1];
             int one = (int)(id >> 32 & 0x3FFFFFFF);
@@ -208,10 +257,11 @@ namespace ModelConverter
             var values = new Values();
             var r = reader = new Reader(package.Data, thing.At, package.Names);
             var given = Header(r);
+            if (package.Latest && thing.Kind == "StaticMesh" && given.Count > 1 && given[0] == 1) { r.Skip(8); given.RemoveAt(0); }   // the coarsest version to use
             int end = thing.At + thing.Size;
             if (thing.Kind == "StaticMesh")
             {
-                if (given.Count > 0 && given[0] == 2)
+                if (given.Count > 0 && given[0] == (package.Latest ? 3 : 2))
                 {
                     var list = new List<object>();
                     for (int n = Many(r); n > 0; n--)
@@ -235,7 +285,7 @@ namespace ModelConverter
                     if (i == 0) r.Int();
                     else
                     {
-                        if (i == (package.Late ? 6 : 7) && Many(r) > 0)
+                        if (i == (package.Places != null || package.Late && !package.Latest ? 6 : 7) && Many(r) > 0)
                         {
                             var level = new Values();
                             foreach (int j in Header(r))
@@ -271,10 +321,14 @@ namespace ModelConverter
             }
             else if (thing.Kind == "MaterialInstanceConstant")
             {
-                foreach (int i in given)
+                bool late = package.Late || package.Places != null;   // Underground Garage has these as they are from 5.4
+                foreach (int place in given)
+                {
+                    // From 5.6 there are six more yes-or-no values before the settings, and one more after them.
+                    int i = !package.Latest || place < 13 ? place : place < 20 ? 13 : place < 24 ? place - 6 : place < 29 ? 18 : place - 8;
                     if (i < 10) r.Int();
                     else if (i == 10) values["Parent"] = new Link { Index = r.Int() };
-                    else if (i == 11 && package.Late) { r.Skip(8); foreach (int j in Header(r)) r.Byte(); }
+                    else if (i == 11 && late) { r.Skip(8); foreach (int j in Header(r)) r.Byte(); }
                     else if (i == 11) { r.Name(); r.Name(); r.Text(); r.Skip(8); }
                     else if (i < 14) r.Byte();
                     else if (i == 14) values["ScalarParameterValues"] = Settings(r, () => (double)r.Float());
@@ -285,10 +339,10 @@ namespace ModelConverter
                     {
                         var over = new Values();
                         over["BlendMode"] = Blend(0);
-                        int kind = package.Late ? 19 : 14;
-                        if (package.Late)
+                        int kind = package.Latest ? 24 : late ? 19 : 14, small = package.Latest ? 26 : 21;
+                        if (late)
                         {
-                            foreach (int j in Header(r)) if (j == kind) over["BlendMode"] = Blend(r.Byte()); else r.Skip(j < 21 ? 1 : 4);
+                            foreach (int j in Header(r)) if (j == kind) over["BlendMode"] = Blend(r.Byte()); else if (package.Latest && (j == 27 || j == 28)) foreach (int k in Header(r)) r.Float(); else r.Skip(j < small ? 1 : 4);
                             values["BasePropertyOverrides"] = over;
                             continue;
                         }
@@ -296,7 +350,7 @@ namespace ModelConverter
                         values["BasePropertyOverrides"] = over;
                         break;
                     }
-                    else if (i == 22 && package.Late)
+                    else if (i == 22 && late)
                     {
                         // Which of its ways of making a colour are switched on.
                         try { if (Header(r).Concat(new[] { 1 }).First() == 0) values["Switches"] = Switches(r); }
@@ -304,6 +358,7 @@ namespace ModelConverter
                         break;
                     }
                     else break;
+                }
                 // A material with layers has the settings of all of them.
                 try { values["CachedExpressionData"] = Stock(package, thing, r); }
                 catch (Exception e) { if (!Damaged(e)) throw; }
@@ -316,14 +371,16 @@ namespace ModelConverter
         {
             var d = package.Data;
             int at = r.At, end = thing.At + thing.Size - 12;
-            while (at < end && !((package.Late ? (d[at + 8] & 0x7F) == 0 && (d[at + 9] & 0xFE) == 0x44 : d[at + 8] == 0x80 && d[at + 9] == 0x45) && d[at + 4] == 1 && BitConverter.ToInt32(d, at) == 0 && BitConverter.ToInt32(d, at + 4) == 1)) at++;
+            while (at < end && !((package.Late || package.Places != null ? (d[at + 8] & 0x7F) == 0 && (package.Latest ? d[at + 9] >= 0x58 && d[at + 9] < 0x5E : (d[at + 9] & 0xFE) == 0x44) : d[at + 8] == 0x80 && d[at + 9] == 0x45) && d[at + 4] == 1 && BitConverter.ToInt32(d, at) == 0 && BitConverter.ToInt32(d, at + 4) == 1)) at++;
             var all = new Values();
             if (at >= end) return all;
             r = new Reader(d, at + 8, package.Names);
             var parts = new Values();
             all["Parameters"] = parts;
-            foreach (int i in Header(r))
+            foreach (int place in Header(r))
             {
+                // From 5.6 there is one more kind of setting.
+                int i = !package.Latest || place < 8 ? place : place == 8 ? 7 : place < 17 ? place - 1 : place == 17 ? 18 : place - 2;
                 if (i < 8)
                 {
                     var one = new Values();
@@ -392,7 +449,7 @@ namespace ModelConverter
             }
             int slots = BitConverter.ToInt32(d, at + 56);
             if (slots < 0 || slots > 4096) return false;
-            long bones = at + 60 + 40L * slots;
+            long bones = at + 60 + (package.Latest ? 44L : 40L) * slots;
             if (bones + 16 > end) return false;
             int count = BitConverter.ToInt32(d, (int)bones);
             if (count < 1 || count > 65536 || bones + 4 + 12L * count > end || BitConverter.ToInt32(d, (int)bones + 12) != -1) return false;
